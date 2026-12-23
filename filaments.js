@@ -102,6 +102,40 @@ export const FILAMENT_LINES = [
     ],
   },
   {
+    id: "pla-sparkle",
+    name: "PLA Sparkle",
+    handle: "pla-sparkle",
+    storeUrl: "https://eu.store.bambulab.com/en/products/pla-sparkle",
+    finish: { roughness: 0.45, metalness: 0.25, clearcoat: 0.3, transmission: 0 },
+    colors: [
+      ["Classic Gold Sparkle", "#CEA629"], ["Slate Gray Sparkle", "#8E9089"],
+      ["Crimson Red Sparkle", "#792B36"], ["Royal Purple Sparkle", "#483D8B"],
+      ["Alpine Green Sparkle", "#3F5443"], ["Onyx Black Sparkle", "#2D2B28"],
+    ],
+  },
+  {
+    id: "pla-glow",
+    name: "PLA Glow",
+    handle: "pla-glow",
+    storeUrl: "https://eu.store.bambulab.com/en/products/pla-glow",
+    // Hex values are the daytime colours (per Bambu's hex table).
+    finish: { roughness: 0.55, metalness: 0.0, clearcoat: 0.1, transmission: 0 },
+    colors: [
+      ["Glow Green", "#A1FFAC"], ["Glow Yellow", "#F8FF80"], ["Glow Pink", "#F17B8F"],
+      ["Glow Blue", "#7AC0E9"], ["Glow Orange", "#FF9D5B"],
+    ],
+  },
+  {
+    id: "pla-galaxy",
+    name: "PLA Galaxy",
+    handle: "pla-galaxy",
+    storeUrl: "https://eu.store.bambulab.com/en/products/pla-galaxy",
+    finish: { roughness: 0.35, metalness: 0.3, clearcoat: 0.5, transmission: 0 },
+    colors: [
+      ["Brown", "#684A43"], ["Green", "#3B665E"], ["Nebulae", "#424379"], ["Purple", "#594177"],
+    ],
+  },
+  {
     id: "abs",
     name: "ABS",
     storeUrl: "https://eu.store.bambulab.com/en/products/abs-filament",
