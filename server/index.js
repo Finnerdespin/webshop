@@ -325,7 +325,7 @@ async function handleConfirm(req, res, url) {
 async function handleMe(req, res) {
   const user = await getSessionUser(req);
   if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
-  return sendJson(req, res, { user: publicUser(user) });
+  return sendJson(req, res, { user: { ...publicUser(user), debt_cents: await debtForUser(user.id) } });
 }
 
 async function handleProfile(req, res) {
@@ -526,6 +526,157 @@ async function handleCreateProduct(req, res) {
   }
 }
 
+/* ---------------- orders (logged-in users order; pending = debt) ---------------- */
+
+const ORDER_STATUSES = ["pending", "paid", "cancelled"];
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+function publicOrder(row) {
+  return {
+    id: row.id,
+    user_id: row.user_id,
+    buyer_email: row.buyer_email ?? null,
+    product_id: row.product_id,
+    variant_id: row.variant_id,
+    product_name: row.product_name,
+    color_name: row.color_name,
+    color_hex: row.color_hex,
+    unit_price_cents: row.unit_price_cents,
+    quantity: row.quantity,
+    total_cents: row.total_cents,
+    status: row.status,
+    created_at: row.created_at,
+  };
+}
+
+async function debtForUser(userId) {
+  const { rows } = await pool.query(
+    "select coalesce(sum(total_cents), 0)::int as debt_cents from public.orders where user_id = $1 and status = 'pending'",
+    [userId],
+  );
+  return rows[0].debt_cents;
+}
+
+async function handleCreateOrder(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to place an order." }, 401);
+  const body = await readJson(req);
+  const productId = String(body.productId ?? "");
+  const variantId = String(body.variantId ?? "");
+  const quantity = Number(body.quantity ?? 1);
+  if (!UUID_RE.test(productId) || !UUID_RE.test(variantId)) {
+    return sendJson(req, res, { error: "Pick a product and a colour variant." }, 400);
+  }
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    return sendJson(req, res, { error: "Quantity must be 1 or more." }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      `select p.name as product_name, p.price_cents, v.id as variant_id, v.color_name, v.color_hex, v.stock
+       from public.product_variants v join public.products p on p.id = v.product_id
+       where v.id = $1 and v.product_id = $2 for update of v`,
+      [variantId, productId],
+    );
+    const variant = rows[0];
+    if (!variant) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "That variant doesn't exist for this product." }, 400);
+    }
+    if (variant.stock < quantity) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
+    }
+    await client.query("update public.product_variants set stock = stock - $1 where id = $2", [quantity, variantId]);
+    const { rows: orows } = await client.query(
+      `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
+      [
+        user.id, productId, variantId, variant.product_name, variant.color_name, variant.color_hex,
+        variant.price_cents, quantity, variant.price_cents * quantity,
+      ],
+    );
+    await client.query("COMMIT");
+    return sendJson(req, res, { order: publicOrder(orows[0]), debt_cents: await debtForUser(user.id) }, 201);
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function handleListOrders(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
+  const isOwner = user.role === "owner";
+  const { rows } = isOwner
+    ? await pool.query(
+        `select o.*, u.email as buyer_email from public.orders o
+         join public.users u on u.id = o.user_id order by o.created_at desc`,
+      )
+    : await pool.query(
+        `select o.*, u.email as buyer_email from public.orders o
+         join public.users u on u.id = o.user_id
+         where o.user_id = $1 order by o.created_at desc`,
+        [user.id],
+      );
+  return sendJson(req, res, {
+    orders: rows.map(publicOrder),
+    debt_cents: await debtForUser(user.id),
+    is_owner: isOwner,
+  });
+}
+
+async function handleSetOrderStatus(req, res, orderId) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  if (!UUID_RE.test(orderId)) return sendJson(req, res, { error: "Order not found." }, 404);
+  const body = await readJson(req);
+  const status = String(body.status ?? "");
+  if (!ORDER_STATUSES.includes(status)) {
+    return sendJson(req, res, { error: "Status must be 'pending', 'paid' or 'cancelled'." }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query("select * from public.orders where id = $1 for update", [orderId]);
+    const order = rows[0];
+    if (!order) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Order not found." }, 404);
+    }
+    if (order.status === "cancelled") {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Cancelled orders can't be changed." }, 400);
+    }
+    if (status === "cancelled" && order.variant_id) {
+      await client.query(
+        "update public.product_variants set stock = stock + $1 where id = $2",
+        [order.quantity, order.variant_id],
+      );
+    }
+    const { rows: updated } = await client.query(
+      "update public.orders set status = $1 where id = $2 returning *",
+      [status, orderId],
+    );
+    await client.query("COMMIT");
+    const { rows: withEmail } = await pool.query(
+      "select o.*, u.email as buyer_email from public.orders o join public.users u on u.id = o.user_id where o.id = $1",
+      [orderId],
+    );
+    return sendJson(req, res, { order: publicOrder(withEmail[0] || updated[0]) });
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -547,6 +698,8 @@ const apiRoutes = {
   "GET /api/auth/users": handleListUsers,
   "GET /api/products": handleListProducts,
   "POST /api/products": handleCreateProduct,
+  "POST /api/orders": handleCreateOrder,
+  "GET /api/orders": handleListOrders,
 };
 
 /* ---------------- static site ---------------- */
@@ -585,6 +738,17 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   if (route === "GET /api/health") return sendJson(req, res, { ok: true });
+
+  const orderMatch = url.pathname.match(/^\/api\/orders\/([^/]+)$/);
+  if (req.method === "PATCH" && orderMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handleSetOrderStatus(req, res, decodeURIComponent(orderMatch[1]));
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
 
   const roleMatch = url.pathname.match(/^\/api\/auth\/users\/([^/]+)\/role$/);
   if (req.method === "PATCH" && roleMatch) {

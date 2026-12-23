@@ -46,4 +46,11 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 - **Owner** (shop admin): everything a member can do, plus a user-management panel in the account view (`GET /api/auth/users`, `PATCH /api/auth/users/:id/role`). The first account becomes owner automatically when no owner exists yet.
 - The last owner can never be demoted (the API rejects it with 400), and role changes are owner-only (403 for members) — including via `PATCH /api/auth/profile`, which ignores any `role` field.
 
-The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, and logout under `/api/auth/*`, sending mail via the Resend API.
+- `20261223170000_create_orders.sql` — orders with price/colour snapshot and `status` (`pending` = debt owed, `paid`, `cancelled`).
+
+## Orders & debt
+
+- Any logged-in user can order a variant from the shop (`POST /api/orders`); stock decrements atomically and overselling is rejected. New orders start as `pending`, which counts as debt: the account view shows the outstanding total (sum of pending orders) plus the user's order history, and `GET /api/auth/me` includes `debt_cents`.
+- The owner manages all orders from the account view (`GET /api/orders` returns every order for owners, only your own for members): mark paid, reopen as pending, or cancel — cancelling restocks the variant and cancelled orders are terminal. Cooling-off payment/checkout is intentionally not built yet; “paid” is a manual owner action.
+
+The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, and orders under `/api/orders`, sending mail via the Resend API.

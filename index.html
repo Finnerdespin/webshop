@@ -51,6 +51,7 @@
 
     <p class="muted" id="shopEmpty">Nothing for sale yet.</p>
     <div class="product-grid" id="productGrid"></div>
+    <p class="auth-msg" id="orderMsg" role="status" aria-live="polite"></p>
   </section>
 
   <section class="account-card" id="account" aria-label="Account">
@@ -104,6 +105,10 @@
       </form>
       <p class="auth-msg" id="changePwMsg" role="status" aria-live="polite"></p>
 
+      <h3 class="account-subhead">Your orders</h3>
+      <p class="debt-line">Outstanding debt: <strong id="debtAmount">€ 0,00</strong></p>
+      <div id="myOrdersList"></div>
+
       <p class="muted small" id="memberSince"></p>
       <p class="role-line"><span class="role-badge" id="roleBadge"></span></p>
 
@@ -112,6 +117,11 @@
         <p class="muted small">Only the owner sees this. Changing a role takes effect immediately.</p>
         <div id="usersList"></div>
         <p class="auth-msg" id="usersMsg" role="status" aria-live="polite"></p>
+
+        <h3 class="account-subhead">Orders</h3>
+        <p class="muted small">All orders, newest first. Pending = debt owed; cancelling restocks the item.</p>
+        <div id="ownerOrdersList"></div>
+        <p class="auth-msg" id="ownerOrdersMsg" role="status" aria-live="polite"></p>
       </div>
 
       <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>

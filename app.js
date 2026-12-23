@@ -32,6 +32,9 @@ const els = {
   productThumbnail: $("productThumbnail"), variantRows: $("variantRows"),
   addVariantBtn: $("addVariantBtn"), addProductBtn: $("addProductBtn"),
   shopMsg: $("shopMsg"), shopEmpty: $("shopEmpty"), productGrid: $("productGrid"),
+  orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
+  myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
+  ownerOrdersMsg: $("ownerOrdersMsg"),
 };
 
 let currentUser = null;
@@ -118,7 +121,12 @@ function renderAccount(user) {
   els.roleBadge.classList.toggle("is-owner", isOwner);
   els.ownerPanel.hidden = !isOwner;
   els.ownerAddProduct.hidden = !isOwner;
-  if (isOwner) loadUsers().catch(() => {});
+  loadProducts().catch(() => {});
+  loadMyOrders().catch(() => {});
+  if (isOwner) {
+    loadUsers().catch(() => {});
+    loadOwnerOrders().catch(() => {});
+  }
 }
 
 /* ---------------- owner: user roles ---------------- */
@@ -238,6 +246,16 @@ function renderProducts(products) {
     stock.textContent = totalStock === 0 ? "Out of stock" : `In stock (${totalStock})`;
 
     body.append(name, price, swatches, stock);
+
+    if (currentUser) {
+      body.append(orderControls(p));
+    } else {
+      const hint = document.createElement("p");
+      hint.className = "product-stock";
+      hint.textContent = "Log in to order.";
+      body.append(hint);
+    }
+
     card.append(body);
     els.productGrid.append(card);
   }
@@ -257,6 +275,170 @@ async function loadProducts() {
   } catch (err) {
     els.shopEmpty.hidden = false;
     els.shopEmpty.textContent = err.message;
+  }
+}
+
+function orderControls(product) {
+  const wrap = document.createElement("div");
+  wrap.className = "order-controls";
+
+  const select = document.createElement("select");
+  select.className = "order-variant";
+  select.setAttribute("aria-label", `Colour for ${product.name}`);
+  for (const v of product.variants) {
+    const opt = document.createElement("option");
+    opt.value = v.id;
+    opt.textContent = `${v.color_name} — ${v.stock} in stock`;
+    opt.disabled = v.stock === 0;
+    select.append(opt);
+  }
+  select.disabled = product.variants.length === 0 || product.variants.every((v) => v.stock === 0);
+
+  const qty = document.createElement("input");
+  qty.type = "number";
+  qty.className = "order-qty";
+  qty.min = "1";
+  qty.step = "1";
+  qty.value = "1";
+  qty.setAttribute("aria-label", "Quantity");
+
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "primary-btn order-btn";
+  btn.textContent = "Order";
+  btn.disabled = select.disabled;
+  btn.addEventListener("click", () => placeOrder(product, select, qty, btn));
+
+  wrap.append(select, qty, btn);
+  return wrap;
+}
+
+async function ordersFetch(method, path, body) {
+  const res = await fetch(`${API_BASE}${path}`, {
+    method,
+    headers: {
+      "Content-Type": "application/json",
+      Authorization: `Bearer ${getToken()}`,
+    },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || "Something went wrong.");
+  return data;
+}
+
+async function placeOrder(product, select, qtyInput, btn) {
+  const quantity = Number(qtyInput.value);
+  const variant = product.variants.find((v) => v.id === select.value);
+  setBusy(btn, true);
+  setMsg(els.orderMsg, "Placing order…");
+  try {
+    const data = await ordersFetch("POST", "/api/orders", {
+      productId: product.id,
+      variantId: select.value,
+      quantity,
+    });
+    setMsg(
+      els.orderMsg,
+      `Ordered ${quantity} × ${product.name} (${variant?.color_name || ""}) — ${formatPrice(data.order.total_cents)} added to your debt.`,
+      "ok",
+    );
+    await loadProducts();
+    await loadMyOrders().catch(() => {});
+    if (currentUser?.role === "owner") await loadOwnerOrders().catch(() => {});
+  } catch (err) {
+    setMsg(els.orderMsg, err.message, "error");
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+/* ---------------- orders in the account view ---------------- */
+
+const statusLabel = (s) => s[0].toUpperCase() + s.slice(1);
+
+function statusBadge(status) {
+  const badge = document.createElement("span");
+  badge.className = `status-badge status-${status}`;
+  badge.textContent = statusLabel(status);
+  return badge;
+}
+
+function orderRow(order, { withBuyer = false, statusSelect = false } = {}) {
+  const row = document.createElement("div");
+  row.className = "order-row";
+
+  const label = document.createElement("span");
+  label.className = "user-label";
+  label.textContent =
+    (withBuyer && order.buyer_email ? `${order.buyer_email} · ` : "") +
+    `${order.product_name} · ${order.color_name} × ${order.quantity} — ${formatPrice(order.total_cents)}`;
+
+  row.append(label);
+  if (statusSelect) {
+    const select = document.createElement("select");
+    select.className = "role-select";
+    select.setAttribute("aria-label", `Status for order of ${order.product_name}`);
+    for (const s of ["pending", "paid", "cancelled"]) {
+      const opt = document.createElement("option");
+      opt.value = s;
+      opt.textContent = statusLabel(s);
+      if (order.status === s) opt.selected = true;
+      select.append(opt);
+    }
+    select.disabled = order.status === "cancelled";
+    select.addEventListener("change", () => setOrderStatus(order, select));
+    row.append(select);
+  } else {
+    row.append(statusBadge(order.status));
+  }
+  return row;
+}
+
+async function loadMyOrders() {
+  if (!currentUser) return;
+  const data = await ordersFetch("GET", "/api/orders");
+  els.debtAmount.textContent = formatPrice(data.debt_cents || 0);
+  els.myOrdersList.replaceChildren();
+  if (!data.orders.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "No orders yet.";
+    els.myOrdersList.append(p);
+    return;
+  }
+  for (const order of data.orders) els.myOrdersList.append(orderRow(order));
+}
+
+async function loadOwnerOrders() {
+  const data = await ordersFetch("GET", "/api/orders");
+  els.ownerOrdersList.replaceChildren();
+  if (!data.orders.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "No orders yet.";
+    els.ownerOrdersList.append(p);
+    return;
+  }
+  for (const order of data.orders) {
+    els.ownerOrdersList.append(orderRow(order, { withBuyer: true, statusSelect: true }));
+  }
+}
+
+async function setOrderStatus(order, select) {
+  const status = select.value;
+  select.disabled = true;
+  setMsg(els.ownerOrdersMsg, "Saving…");
+  try {
+    await ordersFetch("PATCH", `/api/orders/${encodeURIComponent(order.id)}`, { status });
+    setMsg(els.ownerOrdersMsg, `Order for ${order.product_name} is now ${status}.`, "ok");
+    await loadOwnerOrders().catch(() => {});
+    await loadMyOrders().catch(() => {});
+    await loadProducts().catch(() => {});
+  } catch (err) {
+    setMsg(els.ownerOrdersMsg, err.message, "error");
+    select.disabled = false;
+    select.value = order.status;
   }
 }
 
@@ -353,6 +535,7 @@ async function logout() {
   try { await api("/logout", { method: "POST", auth: true }); } catch { /* already gone */ }
   setToken("");
   renderSignedOut();
+  loadProducts().catch(() => {});
 }
 
 /* ---------------- tabs ---------------- */

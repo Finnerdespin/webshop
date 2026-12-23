@@ -291,6 +291,62 @@ input[type="text"] {
 .product-stock { margin: 0.6rem 0 0; font-size: 0.85rem; color: var(--muted); }
 .product-stock.out { color: var(--danger); font-weight: 650; }
 
+/* ---------- orders ---------- */
+.order-controls {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  margin-top: 0.9rem;
+}
+.order-variant {
+  flex: 1;
+  min-width: 0;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+}
+.order-qty {
+  width: 64px;
+  flex: none;
+  padding: 0.5rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+}
+.order-btn { margin-top: 0; width: auto; flex: none; padding: 0.55rem 1rem; }
+
+.account-subhead { margin: 1.6rem 0 0.5rem; font-size: 1.05rem; }
+.debt-line { margin: 0 0 0.6rem; font-size: 1.05rem; }
+.debt-line strong { color: var(--danger); }
+
+.order-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.8rem;
+  padding: 0.55rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+.status-badge {
+  flex: none;
+  font-size: 0.75rem;
+  font-weight: 700;
+  letter-spacing: 0.03em;
+  text-transform: uppercase;
+  border-radius: 999px;
+  padding: 0.2rem 0.6rem;
+  border: 1px solid var(--line);
+  color: var(--muted);
+  background: var(--bg);
+}
+.status-pending { border-color: #d9a441; color: #8a5a00; background: #fdf3e0; }
+.status-paid { border-color: var(--ok); color: var(--ok); background: #eef7f0; }
+.status-cancelled { text-decoration: line-through; }
+
 .footer {
   color: var(--muted);
   font-size: 0.82rem;
