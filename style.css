@@ -411,7 +411,7 @@ input[type="text"] {
   position: absolute; left: 14px; bottom: 10px; z-index: 3;
   color: rgba(255,255,255,.55); font-size: 0.8rem; margin: 0; pointer-events: none;
 }
-.preview-panel .field-label {
+.field-label {
   display: block;
   font-size: 0.82rem;
   font-weight: 650;
@@ -453,6 +453,18 @@ input[type="text"] {
   .preview-layout { grid-template-columns: 1fr; }
   .preview-stage { height: 62vh; }
 }
+
+/* shop filament picker (owner panel) */
+#shopLineSelect {
+  width: 100%;
+  padding: 0.55rem 0.7rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+}
+.swatch[aria-pressed="true"] { box-shadow: 0 0 0 2px #fff, 0 0 0 5px var(--accent); }
+#saveShopFilamentsBtn { margin-top: 0.8rem; }
 
 .footer {
   color: var(--muted);

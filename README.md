@@ -54,4 +54,11 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 - Any logged-in user can order a variant from the shop (`POST /api/orders`); stock decrements atomically and overselling is rejected. New orders start as `pending`, which counts as debt: the account view shows the outstanding total (sum of pending orders) plus the user's order history, and `GET /api/auth/me` includes `debt_cents`.
 - The owner manages all orders from the account view (`GET /api/orders` returns every order for owners, only your own for members): mark paid, reopen as pending, or cancel — cancelling restocks the variant and cancelled orders are terminal. Cooling-off payment/checkout is intentionally not built yet; “paid” is a manual owner action.
 
-The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, and orders under `/api/orders`, sending mail via the Resend API.
+- `20261223180000_product_files.sql` — per-item `.stl`/`.3mf` model files (bytes in Postgres).
+- `20261223190000_shop_settings.sql` — singleton `shop_settings` row holding the owner-set shop-wide filament list.
+
+## Shop-wide filaments
+
+The owner picks a set of Bambu Lab filaments in the account panel (“Shop filaments”, toggle swatches per line, Save). It is validated server-side against `filaments.js` and stored with hex + finish snapshotted. `GET /api/shop-filaments` is public, `PUT /api/shop-filaments` is owner-only. When the list is non-empty, the 3D preview of **every** product offers only those filaments; when empty, previews fall back to the full catalogue picker.
+
+The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, orders under `/api/orders`, and shop filaments under `/api/shop-filaments`, sending mail via the Resend API.

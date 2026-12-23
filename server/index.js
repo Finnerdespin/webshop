@@ -18,6 +18,7 @@ import path from "node:path";
 import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
+import { FILAMENT_LINES } from "../filaments.js";
 
 const { Pool } = pg;
 
@@ -737,6 +738,56 @@ async function handleGetProductFile(req, res, productId) {
   return res.end(file.file_data);
 }
 
+/* ---------------- shop-wide filaments (owner sets, applies to every product preview) ---------------- */
+
+const FILAMENT_BY_KEY = new Map();
+for (const line of FILAMENT_LINES) {
+  for (const [name, hex] of line.colors) {
+    FILAMENT_BY_KEY.set(`${line.id}:${name.toLowerCase()}`, {
+      line_id: line.id,
+      line_name: line.name,
+      name,
+      hex,
+      finish: line.finish,
+    });
+  }
+}
+
+async function handleGetShopFilaments(req, res) {
+  const { rows } = await pool.query("select filaments from public.shop_settings where id = 1");
+  return sendJson(req, res, { filaments: rows[0]?.filaments ?? [] });
+}
+
+async function handleSetShopFilaments(req, res) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  const body = await readJson(req);
+  const raw = Array.isArray(body.filaments) ? body.filaments : null;
+  if (!raw || raw.length > 50) {
+    return sendJson(req, res, { error: "Send a list of at most 50 filaments." }, 400);
+  }
+  const picked = [];
+  const seen = new Set();
+  for (const entry of raw) {
+    const lineId = String(entry?.lineId ?? "");
+    const colorName = String(entry?.colorName ?? "").trim();
+    const found = FILAMENT_BY_KEY.get(`${lineId}:${colorName.toLowerCase()}`);
+    if (!found) {
+      return sendJson(req, res, { error: `Unknown filament: ${lineId} / ${colorName}.` }, 400);
+    }
+    const key = `${found.line_id}:${found.name.toLowerCase()}`;
+    if (!seen.has(key)) {
+      seen.add(key);
+      picked.push(found);
+    }
+  }
+  const { rows } = await pool.query(
+    "update public.shop_settings set filaments = $1::jsonb where id = 1 returning filaments",
+    [JSON.stringify(picked)],
+  );
+  return sendJson(req, res, { filaments: rows[0].filaments });
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -760,6 +811,8 @@ const apiRoutes = {
   "POST /api/products": handleCreateProduct,
   "POST /api/orders": handleCreateOrder,
   "GET /api/orders": handleListOrders,
+  "GET /api/shop-filaments": handleGetShopFilaments,
+  "PUT /api/shop-filaments": handleSetShopFilaments,
 };
 
 /* ---------------- static site ---------------- */

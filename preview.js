@@ -31,7 +31,7 @@ function showError(msg) {
 /* ---------------- filament picker ---------------- */
 
 let selectedLine = FILAMENT_LINES[0];
-let selected = { name: "Bambu Green", hex: "#00AE42" };
+let selected = { name: "Bambu Green", hex: "#00AE42", finish: FILAMENT_LINES[0].finish, lineName: FILAMENT_LINES[0].name };
 
 const material = new THREE.MeshPhysicalMaterial({
   color: new THREE.Color(selected.hex),
@@ -40,7 +40,7 @@ const material = new THREE.MeshPhysicalMaterial({
 });
 
 function applyFilament() {
-  const f = selectedLine.finish;
+  const f = selected.finish || selectedLine.finish;
   material.color.set(selected.hex);
   material.roughness = f.roughness;
   material.metalness = f.metalness;
@@ -52,7 +52,7 @@ function applyFilament() {
   material.attenuationDistance = f.transmission > 0 ? 18 : Infinity;
   material.needsUpdate = true;
   els.nowSwatch.style.background = selected.hex;
-  els.nowName.textContent = `${selectedLine.name} · ${selected.name}`;
+  els.nowName.textContent = `${selected.lineName || selectedLine.name} · ${selected.name}`;
   els.nowHex.textContent = selected.hex.toUpperCase();
 }
 
@@ -73,7 +73,7 @@ function renderSwatches() {
     tip.textContent = `${name} · ${hex}`;
     btn.append(tip);
     btn.addEventListener("click", () => {
-      selected = { name, hex };
+      selected = { name, hex, finish: selectedLine.finish, lineName: selectedLine.name };
       renderSwatches();
       applyFilament();
     });
@@ -93,10 +93,58 @@ for (const line of FILAMENT_LINES) {
 els.lineSelect.addEventListener("change", () => {
   selectedLine = FILAMENT_LINES.find((l) => l.id === els.lineSelect.value);
   const first = selectedLine.colors[0];
-  selected = { name: first[0], hex: first[1] };
+  selected = { name: first[0], hex: first[1], finish: selectedLine.finish, lineName: selectedLine.name };
   renderSwatches();
   applyFilament();
 });
+
+/* Shop-wide filaments (owner-set) replace the catalogue picker when configured. */
+let shopFilamentsMode = false;
+function renderShopSwatches(entries) {
+  els.swatches.replaceChildren();
+  for (const f of entries) {
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "swatch";
+    btn.style.background = f.hex;
+    const isSel = selected.lineName === f.line_name && selected.name === f.name;
+    btn.setAttribute("aria-checked", String(isSel));
+    btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
+    const tip = document.createElement("span");
+    tip.className = "tip";
+    tip.textContent = `${f.line_name} · ${f.name} · ${f.hex}`;
+    btn.append(tip);
+    btn.addEventListener("click", () => {
+      selected = { name: f.name, hex: f.hex, finish: f.finish, lineName: f.line_name };
+      renderShopSwatches(entries);
+      applyFilament();
+    });
+    els.swatches.append(btn);
+  }
+  els.swatchCount.textContent = `${entries.length} shop filament${entries.length === 1 ? "" : "s"} — set by the shop owner, applies to every item.`;
+}
+
+async function setupPicker() {
+  try {
+    const res = await fetch(`${API_BASE}/api/shop-filaments`);
+    const data = await res.json().catch(() => ({}));
+    const entries = data.filaments || [];
+    if (entries.length) {
+      shopFilamentsMode = true;
+      $("lineLabel").hidden = true;
+      $("searchLabel").hidden = true;
+      els.lineSelect.hidden = true;
+      els.searchInput.hidden = true;
+      const first = entries[0];
+      selected = { name: first.name, hex: first.hex, finish: first.finish, lineName: first.line_name };
+      renderShopSwatches(entries);
+      applyFilament();
+      return;
+    }
+  } catch { /* fall through to the full catalogue */ }
+  renderSwatches();
+  applyFilament();
+}
 els.searchInput.addEventListener("input", renderSwatches);
 
 /* ---------------- three.js scene ---------------- */
@@ -260,6 +308,5 @@ async function init() {
   }
 }
 
-renderSwatches();
-applyFilament();
+setupPicker();
 init();

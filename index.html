@@ -125,6 +125,15 @@
         <p class="muted small">All orders, newest first. Pending = debt owed; cancelling restocks the item.</p>
         <div id="ownerOrdersList"></div>
         <p class="auth-msg" id="ownerOrdersMsg" role="status" aria-live="polite"></p>
+
+        <h3 class="account-subhead">Shop filaments</h3>
+        <p class="muted small">These filaments apply to the 3D preview of <strong>all</strong> products. Leave empty to offer the full Bambu Lab catalogue.</p>
+        <label class="field-label" for="shopLineSelect">Filament line</label>
+        <select id="shopLineSelect"></select>
+        <div class="swatches" id="shopSwatches"></div>
+        <p class="muted small" id="shopFilamentCount"></p>
+        <button class="ghost-btn" type="button" id="saveShopFilamentsBtn">Save shop filaments</button>
+        <p class="auth-msg" id="shopFilamentsMsg" role="status" aria-live="polite"></p>
       </div>
 
       <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>

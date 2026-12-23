@@ -2,6 +2,8 @@
 // (custom users table in Supabase Postgres, bcrypt password hashes,
 // e-mail via Resend). No Supabase Auth involved.
 
+import { FILAMENT_LINES } from "./filaments.js";
+
 const cfg = window.WEBSHOP_CONFIG;
 const API_BASE = (cfg.apiBase || "").replace(/\/$/, "");
 const AUTH_BASE = `${API_BASE}/api/auth`;
@@ -36,6 +38,9 @@ const els = {
   orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"),
+  shopLineSelect: $("shopLineSelect"), shopSwatches: $("shopSwatches"),
+  shopFilamentCount: $("shopFilamentCount"),
+  saveShopFilamentsBtn: $("saveShopFilamentsBtn"), shopFilamentsMsg: $("shopFilamentsMsg"),
 };
 
 let currentUser = null;
@@ -127,6 +132,7 @@ function renderAccount(user) {
   if (isOwner) {
     loadUsers().catch(() => {});
     loadOwnerOrders().catch(() => {});
+    loadShopFilaments().catch(() => {});
   }
 }
 
@@ -739,6 +745,85 @@ els.recoveryForm.addEventListener("submit", async (e) => {
     setBusy(els.recoveryBtn, false);
   }
 });
+
+/* ---------------- owner: shop-wide filaments ---------------- */
+
+const shopFilamentKey = (lineId, colorName) => `${lineId}:${colorName.toLowerCase()}`;
+let selectedShopFilaments = new Map();
+
+for (const line of FILAMENT_LINES) {
+  const opt = document.createElement("option");
+  opt.value = line.id;
+  opt.textContent = `${line.name} (${line.colors.length} colours)`;
+  els.shopLineSelect.append(opt);
+}
+
+function renderShopSwatches() {
+  const line = FILAMENT_LINES.find((l) => l.id === els.shopLineSelect.value) || FILAMENT_LINES[0];
+  els.shopSwatches.replaceChildren();
+  for (const [name, hex] of line.colors) {
+    const key = shopFilamentKey(line.id, name);
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "swatch";
+    btn.style.background = hex;
+    btn.setAttribute("aria-pressed", String(selectedShopFilaments.has(key)));
+    btn.setAttribute("aria-label", `${line.name} ${name}, ${hex}`);
+    const tip = document.createElement("span");
+    tip.className = "tip";
+    tip.textContent = `${name} · ${hex}`;
+    btn.append(tip);
+    btn.addEventListener("click", () => {
+      if (selectedShopFilaments.has(key)) selectedShopFilaments.delete(key);
+      else selectedShopFilaments.set(key, { lineId: line.id, colorName: name });
+      renderShopSwatches();
+    });
+    els.shopSwatches.append(btn);
+  }
+  const n = selectedShopFilaments.size;
+  els.shopFilamentCount.textContent = n
+    ? `${n} selected — these apply to every product preview.`
+    : "None selected — previews offer the full Bambu Lab catalogue.";
+}
+
+async function loadShopFilaments() {
+  const res = await fetch(`${API_BASE}/api/shop-filaments`);
+  const data = await res.json().catch(() => ({}));
+  selectedShopFilaments = new Map();
+  for (const f of data.filaments || []) {
+    selectedShopFilaments.set(shopFilamentKey(f.line_id, f.name), {
+      lineId: f.line_id,
+      colorName: f.name,
+    });
+  }
+  renderShopSwatches();
+}
+
+els.shopLineSelect.addEventListener("change", renderShopSwatches);
+
+els.saveShopFilamentsBtn.addEventListener("click", async () => {
+  setBusy(els.saveShopFilamentsBtn, true);
+  setMsg(els.shopFilamentsMsg, "Saving…");
+  try {
+    const data = await ordersFetch("PUT", "/api/shop-filaments", {
+      filaments: [...selectedShopFilaments.values()],
+    });
+    selectedShopFilaments = new Map();
+    for (const f of data.filaments || []) {
+      selectedShopFilaments.set(shopFilamentKey(f.line_id, f.name), {
+        lineId: f.line_id,
+        colorName: f.name,
+      });
+    }
+    renderShopSwatches();
+    setMsg(els.shopFilamentsMsg, `Saved — ${data.filaments.length} shop filament${data.filaments.length === 1 ? "" : "s"} now apply to all previews.`, "ok");
+  } catch (err) {
+    setMsg(els.shopFilamentsMsg, err.message, "error");
+  } finally {
+    setBusy(els.saveShopFilamentsBtn, false);
+  }
+});
+renderShopSwatches();
 
 /* ---------------- init ---------------- */
 addVariantRow();
