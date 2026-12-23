@@ -1,0 +1,427 @@
+// Webshop backend (runs on Render): serves the static site from the repo
+// root and the custom account API under /api/auth/*.
+//
+// Accounts do NOT use Supabase Auth: users live in the `public.users`
+// table in Supabase Postgres (accessed here directly over a Postgres
+// connection), passwords are bcrypt hashes (pgcrypto), confirmation /
+// reset / session tokens are stored hashed, and e-mail goes via Resend.
+//
+// Environment (Render → Environment):
+//   DATABASE_URL     Supabase pooler connection string (secret, server-only)
+//   RESEND_API_KEY   Resend API key (secret, server-only)
+//   PORT             set automatically by Render
+// No secrets live in Supabase or in the frontend.
+
+import http from "node:http";
+import fs from "node:fs";
+import path from "node:path";
+import crypto from "node:crypto";
+import { fileURLToPath } from "node:url";
+import pg from "pg";
+
+const { Pool } = pg;
+
+const ROOT = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "..");
+const PORT = Number(process.env.PORT || 3000);
+const RESEND_API_KEY = process.env.RESEND_API_KEY || "";
+const FROM = "Webshop <noreply@webshop.finnrijnhout.com>";
+const DEFAULT_ORIGIN = "http://localhost:3000";
+const ALLOWED_ORIGINS = new Set(["https://webshop.finnrijnhout.com"]);
+
+const isSupabaseUrl = (process.env.DATABASE_URL || "").includes("supabase.co");
+const pool = process.env.DATABASE_URL
+  ? new Pool({
+      connectionString: process.env.DATABASE_URL,
+      ssl: isSupabaseUrl ? { rejectUnauthorized: false } : undefined,
+      max: 5,
+    })
+  : null;
+
+if (!pool) console.warn("DATABASE_URL is not set — API routes will return 500.");
+
+/* ---------------- helpers ---------------- */
+
+function corsHeaders(req) {
+  const origin = req.headers.origin || "";
+  const allowed =
+    ALLOWED_ORIGINS.has(origin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin)
+      ? origin
+      : DEFAULT_ORIGIN;
+  return {
+    "Access-Control-Allow-Origin": allowed,
+    "Access-Control-Allow-Headers": "authorization, content-type",
+    "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+    Vary: "Origin",
+  };
+}
+
+function sendJson(req, res, body, status = 200) {
+  res.writeHead(status, { ...corsHeaders(req), "Content-Type": "application/json" });
+  res.end(JSON.stringify(body));
+}
+
+function validSiteOrigin(value) {
+  const origin = typeof value === "string" ? value : "";
+  if (
+    ALLOWED_ORIGINS.has(origin) ||
+    /^https?:\/\/(localhost|127\.0\.0\.1)(:\d+)?$/.test(origin) ||
+    /^https:\/\/[a-z0-9-]+\.onrender\.com$/i.test(origin)
+  ) {
+    return origin;
+  }
+  return DEFAULT_ORIGIN;
+}
+
+const sha256Hex = (input) => crypto.createHash("sha256").update(input).digest("hex");
+const randomToken = () => crypto.randomBytes(32).toString("base64url");
+
+function publicUser(row) {
+  return {
+    id: row.id,
+    email: row.email,
+    display_name: row.display_name ?? null,
+    email_verified_at: row.email_verified_at ?? null,
+    created_at: row.created_at,
+  };
+}
+
+function readJson(req) {
+  return new Promise((resolve) => {
+    let data = "";
+    req.on("data", (chunk) => {
+      data += chunk;
+      if (data.length > 1_000_000) req.destroy();
+    });
+    req.on("end", () => {
+      try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); }
+    });
+    req.on("error", () => resolve({}));
+  });
+}
+
+async function requireDb(req, res) {
+  if (pool) return true;
+  sendJson(req, res, { error: "Server is missing DATABASE_URL." }, 500);
+  return false;
+}
+
+/* ---------------- mail (Resend) ---------------- */
+
+async function sendMail(to, subject, text, html) {
+  if (!RESEND_API_KEY) throw new Error("RESEND_API_KEY is not set");
+  const res = await fetch("https://api.resend.com/emails", {
+    method: "POST",
+    headers: {
+      Authorization: `Bearer ${RESEND_API_KEY}`,
+      "Content-Type": "application/json",
+    },
+    body: JSON.stringify({ from: FROM, to: [to], subject, text, html }),
+  });
+  if (!res.ok) {
+    const body = await res.text();
+    throw new Error(`Resend responded ${res.status}: ${body.slice(0, 200)}`);
+  }
+}
+
+const emailHtml = (intro, url, cta) =>
+  `<div style="font-family:system-ui,sans-serif;color:#17191c;max-width:480px">
+     <p>${intro}</p>
+     <p><a href="${url}" style="display:inline-block;background:#17191c;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">${cta}</a></p>
+     <p style="color:#6b7280;font-size:13px">Or paste this link into your browser:<br>${url}</p>
+   </div>`;
+
+function apiBaseUrl(req) {
+  const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
+  const host = req.headers["x-forwarded-host"] || req.headers.host || `localhost:${PORT}`;
+  const local = /^localhost(:\d+)?$|^127\.0\.0\.1(:\d+)?$/.test(host);
+  return `${local ? "http" : proto}://${host}`;
+}
+
+async function makeToken(userId, kind, ttlMs, redirectOrigin) {
+  const token = randomToken();
+  await pool.query(
+    "insert into public.auth_tokens (user_id, kind, token_hash, redirect_origin, expires_at) values ($1,$2,$3,$4, now() + ($5 || ' milliseconds')::interval)",
+    [userId, kind, sha256Hex(token), redirectOrigin ?? null, String(ttlMs)],
+  );
+  return token;
+}
+
+async function invalidateTokens(userId, kind) {
+  await pool.query(
+    "update public.auth_tokens set used_at = now() where user_id = $1 and kind = $2 and used_at is null",
+    [userId, kind],
+  );
+}
+
+async function findToken(token, kind) {
+  const { rows } = await pool.query(
+    "select * from public.auth_tokens where token_hash = $1 and kind = $2 and used_at is null and expires_at > now() limit 1",
+    [sha256Hex(token), kind],
+  );
+  return rows[0] || null;
+}
+
+async function hashPassword(password) {
+  const { rows } = await pool.query("select public.hash_password($1) as hash", [password]);
+  return rows[0].hash;
+}
+
+async function verifyPassword(password, hash) {
+  const { rows } = await pool.query("select public.verify_password($1, $2) as ok", [password, hash]);
+  return !!rows[0].ok;
+}
+
+async function getSessionUser(req) {
+  const header = req.headers.authorization || "";
+  const token = header.replace(/^Bearer\s+/i, "").trim();
+  if (!token) return null;
+  const { rows } = await pool.query(
+    "select u.* from public.sessions s join public.users u on u.id = s.user_id where s.token_hash = $1 and s.expires_at > now() limit 1",
+    [sha256Hex(token)],
+  );
+  return rows[0] || null;
+}
+
+async function sendConfirmationEmail(req, user, origin) {
+  const token = await makeToken(user.id, "confirm", 24 * 3600 * 1000, origin);
+  const url = `${apiBaseUrl(req)}/api/auth/confirm?token=${token}`;
+  await sendMail(
+    user.email,
+    "Confirm your Webshop account",
+    `Welcome to the Webshop! Confirm your e-mail address (link valid 24 hours):\n\n${url}\n`,
+    emailHtml("Welcome to the Webshop! Confirm your e-mail address (link valid 24 hours):", url, "Confirm my e-mail"),
+  );
+}
+
+/* ---------------- API handlers ---------------- */
+
+async function handleSignup(req, res) {
+  const body = await readJson(req);
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const password = String(body.password ?? "");
+  const displayName = String(body.displayName ?? "").trim().slice(0, 60) || null;
+  const origin = validSiteOrigin(body.siteOrigin);
+
+  if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sendJson(req, res, { error: "That e-mail address doesn't look right." }, 400);
+  if (password.length < 6) return sendJson(req, res, { error: "Use a password of at least 6 characters." }, 400);
+
+  const existing = await pool.query("select id from public.users where email = $1", [email]);
+  if (existing.rows[0]) return sendJson(req, res, { error: "An account with that e-mail already exists — try logging in." }, 409);
+
+  const hash = await hashPassword(password);
+  const { rows } = await pool.query(
+    "insert into public.users (email, password_hash, display_name) values ($1,$2,$3) returning *",
+    [email, hash, displayName],
+  );
+  const user = rows[0];
+
+  try {
+    await sendConfirmationEmail(req, user, origin);
+  } catch (e) {
+    console.error("confirmation mail failed", e);
+    await pool.query("delete from public.users where id = $1", [user.id]);
+    return sendJson(req, res, { error: "Couldn't send the confirmation e-mail. Please try again." }, 502);
+  }
+  return sendJson(req, res, { message: "confirm", user: publicUser(user) }, 201);
+}
+
+async function handleLogin(req, res) {
+  const body = await readJson(req);
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const password = String(body.password ?? "");
+
+  const { rows } = await pool.query("select * from public.users where email = $1", [email]);
+  const user = rows[0];
+  if (!user) return sendJson(req, res, { error: "E-mail or password is incorrect." }, 401);
+  if (!(await verifyPassword(password, user.password_hash))) {
+    return sendJson(req, res, { error: "E-mail or password is incorrect." }, 401);
+  }
+  if (!user.email_verified_at) {
+    return sendJson(req, res, { error: "Please confirm your e-mail first — check your inbox.", code: "unconfirmed" }, 403);
+  }
+
+  const token = randomToken();
+  await pool.query(
+    "insert into public.sessions (user_id, token_hash, expires_at) values ($1,$2, now() + interval '30 days')",
+    [user.id, sha256Hex(token)],
+  );
+  return sendJson(req, res, { token, user: publicUser(user) });
+}
+
+async function handleResendConfirmation(req, res) {
+  const body = await readJson(req);
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const origin = validSiteOrigin(body.siteOrigin);
+  const { rows } = await pool.query("select * from public.users where email = $1", [email]);
+  const user = rows[0];
+  if (user && !user.email_verified_at) {
+    await invalidateTokens(user.id, "confirm");
+    try { await sendConfirmationEmail(req, user, origin); } catch (e) { console.error("resend failed", e); }
+  }
+  return sendJson(req, res, { message: "If an unconfirmed account exists for that e-mail, a new confirmation link is on its way." });
+}
+
+async function handleForgot(req, res) {
+  const body = await readJson(req);
+  const email = String(body.email ?? "").trim().toLowerCase();
+  const origin = validSiteOrigin(body.siteOrigin);
+  const { rows } = await pool.query("select * from public.users where email = $1", [email]);
+  const user = rows[0];
+  if (user) {
+    await invalidateTokens(user.id, "reset");
+    try {
+      const token = await makeToken(user.id, "reset", 3600 * 1000, origin);
+      const url = `${origin}/#reset=${token}`;
+      await sendMail(
+        email,
+        "Reset your Webshop password",
+        `Reset your Webshop password (link valid 1 hour):\n\n${url}\n`,
+        emailHtml("Reset your Webshop password (link valid 1 hour):", url, "Choose a new password"),
+      );
+    } catch (e) { console.error("reset mail failed", e); }
+  }
+  return sendJson(req, res, { message: "If an account exists for that e-mail, a reset link is on its way." });
+}
+
+async function handleReset(req, res) {
+  const body = await readJson(req);
+  const token = String(body.token ?? "");
+  const password = String(body.password ?? "");
+  if (password.length < 6) return sendJson(req, res, { error: "Use a password of at least 6 characters." }, 400);
+
+  const row = await findToken(token, "reset");
+  if (!row) return sendJson(req, res, { error: "This reset link is invalid or has expired. Request a new one." }, 400);
+
+  const hash = await hashPassword(password);
+  await pool.query("update public.users set password_hash = $1 where id = $2", [hash, row.user_id]);
+  await pool.query("update public.auth_tokens set used_at = now() where id = $1", [row.id]);
+  await pool.query("delete from public.sessions where user_id = $1", [row.user_id]);
+  return sendJson(req, res, { message: "Password updated — log in with your new password." });
+}
+
+async function handleConfirm(req, res, url) {
+  const token = url.searchParams.get("token") ?? "";
+  const row = token ? await findToken(token, "confirm") : null;
+  const origin = validSiteOrigin(row?.redirect_origin ?? DEFAULT_ORIGIN);
+  if (!row) {
+    res.writeHead(302, { Location: `${origin}/?confirm=invalid` });
+    return res.end();
+  }
+  await pool.query("update public.users set email_verified_at = now() where id = $1", [row.user_id]);
+  await pool.query("update public.auth_tokens set used_at = now() where id = $1", [row.id]);
+  res.writeHead(302, { Location: `${origin}/?confirmed=1` });
+  return res.end();
+}
+
+async function handleMe(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
+  return sendJson(req, res, { user: publicUser(user) });
+}
+
+async function handleProfile(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
+  const body = await readJson(req);
+  const displayName = String(body.display_name ?? "").trim().slice(0, 60) || null;
+  const { rows } = await pool.query(
+    "update public.users set display_name = $1 where id = $2 returning *",
+    [displayName, user.id],
+  );
+  return sendJson(req, res, { user: publicUser(rows[0]) });
+}
+
+async function handleChangePassword(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
+  const body = await readJson(req);
+  const current = String(body.currentPassword ?? "");
+  const next = String(body.newPassword ?? "");
+  if (next.length < 6) return sendJson(req, res, { error: "Use a password of at least 6 characters." }, 400);
+  if (!(await verifyPassword(current, user.password_hash))) {
+    return sendJson(req, res, { error: "Current password is wrong." }, 401);
+  }
+  const hash = await hashPassword(next);
+  await pool.query("update public.users set password_hash = $1 where id = $2", [hash, user.id]);
+  return sendJson(req, res, { message: "Password updated." });
+}
+
+async function handleLogout(req, res) {
+  const header = req.headers.authorization || "";
+  const token = header.replace(/^Bearer\s+/i, "").trim();
+  if (token) await pool.query("delete from public.sessions where token_hash = $1", [sha256Hex(token)]);
+  return sendJson(req, res, { message: "Logged out." });
+}
+
+const apiRoutes = {
+  "POST /api/auth/signup": handleSignup,
+  "POST /api/auth/login": handleLogin,
+  "POST /api/auth/resend-confirmation": handleResendConfirmation,
+  "POST /api/auth/forgot": handleForgot,
+  "POST /api/auth/reset": handleReset,
+  "GET /api/auth/confirm": handleConfirm,
+  "GET /api/auth/me": handleMe,
+  "PATCH /api/auth/profile": handleProfile,
+  "POST /api/auth/change-password": handleChangePassword,
+  "POST /api/auth/logout": handleLogout,
+};
+
+/* ---------------- static site ---------------- */
+
+const STATIC_FILES = new Map([
+  ["/", ["index.html", "text/html; charset=utf-8"]],
+  ["/index.html", ["index.html", "text/html; charset=utf-8"]],
+  ["/style.css", ["style.css", "text/css; charset=utf-8"]],
+  ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
+  ["/config.js", ["config.js", "text/javascript; charset=utf-8"]],
+]);
+
+function serveStatic(req, res, pathname) {
+  const entry = STATIC_FILES.get(pathname);
+  if (!entry) return false;
+  const [file, type] = entry;
+  fs.readFile(path.join(ROOT, file), (err, data) => {
+    if (err) {
+      res.writeHead(404, { "Content-Type": "text/plain" });
+      return res.end("Not found");
+    }
+    res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" });
+    res.end(data);
+  });
+  return true;
+}
+
+/* ---------------- server ---------------- */
+
+const server = http.createServer(async (req, res) => {
+  const url = new URL(req.url, "http://localhost");
+  const route = `${req.method} ${url.pathname}`;
+
+  if (req.method === "OPTIONS") {
+    res.writeHead(204, corsHeaders(req));
+    return res.end();
+  }
+  if (route === "GET /api/health") return sendJson(req, res, { ok: true });
+
+  const handler = apiRoutes[route];
+  if (handler) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handler(req, res, url);
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
+
+  if (req.method === "GET" && serveStatic(req, res, url.pathname)) return;
+
+  res.writeHead(404, { "Content-Type": "text/plain" });
+  res.end("Not found");
+});
+
+server.listen(PORT, "0.0.0.0", () => {
+  console.log(`Webshop listening on port ${PORT} (DATABASE_URL ${pool ? "set" : "MISSING"}, RESEND_API_KEY ${RESEND_API_KEY ? "set" : "MISSING"})`);
+});

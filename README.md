@@ -1,34 +1,36 @@
 # Webshop
 
-A simple webshop, built step by step. This first version is the **account system**: sign up, log in, password reset, and an editable display name — backed by Supabase Auth and a `profiles` table with row level security.
+A simple webshop, built step by step. This version is the **account system**: sign up, e-mail confirmation, log in/out, password reset and change, and an editable display name.
+
+Accounts do **not** use Supabase Auth. Users live in a custom `public.users` table in Supabase Postgres (bcrypt password hashes via pgcrypto, hashed confirmation/reset/session tokens). Everything — site + account API — runs as one Node service on **Render** (`server/index.js`), and e-mail is sent with Resend from `noreply@webshop.finnrijnhout.com`. No secrets live in Supabase or in the frontend; they are Render environment variables.
 
 ## Run locally
 
 ```bash
-python3 -m http.server 3000
+npm install --prefix server
+DATABASE_URL="<supabase pooler url>" RESEND_API_KEY="<resend key>" node server/index.js
 # open http://localhost:3000
 ```
 
-Port `3000` matches the Supabase project's default Site URL. If you use another port or domain, add it under **Authentication → URL Configuration → Redirect URLs** in the Supabase dashboard (e.g. `http://localhost:3000/**`).
+## Deploy on Render
+
+This repo ships a `render.yaml` Blueprint (web service `webshop`): build `npm install --prefix server`, start `node server/index.js`, health check `/api/health`. Or create the web service manually with those commands from the repo root.
+
+### Render environment variables
+
+Set these under **Render → your service → Environment**. `PORT` is provided by Render automatically — don't set it.
+
+| Key | Value |
+| --- | --- |
+| `DATABASE_URL` | Supabase session-pooler connection string: `postgresql://postgres.tgyvkchyzyxfcmbggdmy:<database-password>@aws-1-eu-west-1.pooler.supabase.com:5432/postgres` |
+| `RESEND_API_KEY` | Your Resend API key (server-only — never put it in frontend code or commit it) |
+| `NODE_ENV` | `production` (optional; already in `render.yaml`) |
 
 ## Supabase
 
-- Project: `Webshop` (`tgyvkchyzyxfcmbggdmy`, EU West 1) — see `config.js` for the public URL + publishable key (safe to embed; RLS does the protecting).
-- Schema (already applied): `supabase/migrations/20261223130000_create_profiles_account_system.sql` creates `public.profiles` (one private row per user: `id`, `display_name`, timestamps), owner-only RLS policies, and a trigger that creates a profile when a user signs up.
-- Email confirmation and other auth settings live in the dashboard under **Authentication**; sign-up messages in the UI adapt to whether confirmation is on.
+Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxfcmbggdmy`, EU West 1):
 
-## Mail (Resend)
+- `20261223130000_create_profiles_account_system.sql` — first iteration (Supabase Auth + `profiles`); superseded below.
+- `20261223140000_custom_users_table.sql` — drops that setup and creates `public.users`, `public.auth_tokens`, `public.sessions` (RLS enabled, no policies — only the Render backend connects, as the Postgres owner), plus `hash_password` / `verify_password` helpers.
 
-Auth e-mail (confirmation, password reset) is sent via **Resend** SMTP from the verified domain `webshop.finnrijnhout.com`. Configure it under **Project Settings → Auth → SMTP Settings** in the Supabase dashboard (or via the Management API `PATCH /v1/projects/{ref}/config/auth`):
-
-| Setting | Value |
-| --- | --- |
-| Host | `smtp.resend.com` |
-| Port | `465` |
-| Encryption | SMTPS (SSL) |
-| Username | `resend` |
-| Password | your Resend API key — paste it in the dashboard only, never commit it |
-| Sender name | `Webshop` |
-| Sender email | `noreply@webshop.finnrijnhout.com` |
-
-Also set **Authentication → URL Configuration**: Site URL `https://webshop.finnrijnhout.com` (once deployed there) and Redirect URLs including `http://localhost:3000/**` for local development, so confirmation/reset links return to the right place.
+The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password and logout under `/api/auth/*`, sending mail via the Resend API.

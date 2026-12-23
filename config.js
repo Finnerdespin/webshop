@@ -1,7 +1,8 @@
 // Public frontend configuration.
-// The publishable key is designed to be embedded in client code;
-// all real protection comes from Row Level Security in Supabase.
+// Same-origin by default: the Render service serves the site and the
+// account API together. If you host the frontend elsewhere, set this to
+// the backend origin, e.g. "https://webshop.onrender.com".
+// No secrets live here — the API keys are Render environment variables.
 window.WEBSHOP_CONFIG = {
-  supabaseUrl: "https://tgyvkchyzyxfcmbggdmy.supabase.co",
-  supabasePublishableKey: "sb_publishable_PvliMRt1MfRHR6muwMKlCg_fBIh1ikK",
+  apiBase: "",
 };

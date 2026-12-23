@@ -1,7 +1,10 @@
-import { createClient } from "https://cdn.jsdelivr.net/npm/@supabase/supabase-js@2/+esm";
+// Webshop account UI. Talks to the account API on the Render backend
+// (custom users table in Supabase Postgres, bcrypt password hashes,
+// e-mail via Resend). No Supabase Auth involved.
 
 const cfg = window.WEBSHOP_CONFIG;
-const supabase = createClient(cfg.supabaseUrl, cfg.supabasePublishableKey);
+const AUTH_BASE = `${(cfg.apiBase || "").replace(/\/$/, "")}/api/auth`;
+const TOKEN_KEY = "webshop_session_token";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -12,30 +15,52 @@ const els = {
   loginEmail: $("loginEmail"), loginPassword: $("loginPassword"),
   signupName: $("signupName"), signupEmail: $("signupEmail"), signupPassword: $("signupPassword"),
   loginBtn: $("loginBtn"), signupBtn: $("signupBtn"), forgotBtn: $("forgotBtn"),
+  resendBtn: $("resendBtn"),
   authMsg: $("authMsg"),
   accountEmail: $("accountEmail"), profileForm: $("profileForm"),
   displayName: $("displayName"), saveProfileBtn: $("saveProfileBtn"),
   memberSince: $("memberSince"), profileMsg: $("profileMsg"), logoutBtn: $("logoutBtn"),
+  changePwForm: $("changePwForm"), currentPassword: $("currentPassword"),
+  newPassword2: $("newPassword2"), changePwBtn: $("changePwBtn"), changePwMsg: $("changePwMsg"),
   recoveryForm: $("recoveryForm"), newPassword: $("newPassword"),
   recoveryBtn: $("recoveryBtn"), recoveryMsg: $("recoveryMsg"),
 };
 
 let currentUser = null;
-let recovering = false;
+let resetToken = "";
+
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+function setToken(token) {
+  if (token) localStorage.setItem(TOKEN_KEY, token);
+  else localStorage.removeItem(TOKEN_KEY);
+}
+
+async function api(path, { method = "GET", body, auth = false } = {}) {
+  const headers = { "Content-Type": "application/json" };
+  if (auth) {
+    const token = getToken();
+    if (token) headers.Authorization = `Bearer ${token}`;
+  }
+  const res = await fetch(`${AUTH_BASE}${path}`, {
+    method,
+    headers,
+    body: body ? JSON.stringify(body) : undefined,
+  });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) {
+    const err = new Error(data.error || "Something went wrong.");
+    err.status = res.status;
+    err.code = data.code || "";
+    throw err;
+  }
+  return data;
+}
 
 function setMsg(el, text, kind = "") {
   el.textContent = text;
   el.className = `auth-msg ${kind}`;
-}
-
-function friendlyError(error, fallback) {
-  const msg = error?.message || "";
-  if (/invalid login credentials/i.test(msg)) return "Email or password is incorrect.";
-  if (/email not confirmed/i.test(msg)) return "Please confirm your email first — check your inbox.";
-  if (/already registered/i.test(msg)) return "An account with that email already exists — try logging in.";
-  if (/password should be/i.test(msg)) return "That password doesn't meet the requirements (at least 6 characters).";
-  if (/rate limit/i.test(msg)) return "Too many attempts — wait a moment and try again.";
-  return msg || fallback;
 }
 
 function showView(view) {
@@ -60,7 +85,7 @@ function renderHeader(user) {
   }
   const name = document.createElement("span");
   name.className = "header-user";
-  name.textContent = user.email;
+  name.textContent = user.display_name || user.email;
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "header-btn";
@@ -69,53 +94,29 @@ function renderHeader(user) {
   els.headerAccount.append(name, " ", btn);
 }
 
-async function loadProfile(user) {
-  const { data, error } = await supabase
-    .from("profiles")
-    .select("*")
-    .eq("id", user.id)
-    .maybeSingle();
-  if (error) {
-    console.error(error);
-    return null;
-  }
-  if (data) return data;
-  // No profile row yet (e.g. created before the trigger existed) — make one.
-  const displayName = user.user_metadata?.display_name || null;
-  const { data: created } = await supabase
-    .from("profiles")
-    .insert({ id: user.id, display_name: displayName })
-    .select("*")
-    .single();
-  return created;
+function renderAccount(user) {
+  currentUser = user;
+  renderHeader(user);
+  showView("account");
+  els.accountEmail.textContent = user.email;
+  els.displayName.value = user.display_name || "";
+  els.memberSince.textContent = user.created_at
+    ? `Member since ${new Date(user.created_at).toLocaleDateString("en-GB", {
+        day: "numeric", month: "long", year: "numeric",
+      })}`
+    : "";
 }
 
-async function renderSession(session) {
-  currentUser = session?.user ?? null;
-  renderHeader(currentUser);
-  if (recovering) return;
-  if (!currentUser) {
-    showView("auth");
-    return;
-  }
-  showView("account");
-  els.accountEmail.textContent = currentUser.email;
-  els.memberSince.textContent = "";
-  const userAtStart = currentUser;
-  const profile = await loadProfile(currentUser);
-  if (!profile || currentUser?.id !== userAtStart.id) return;
-  els.displayName.value = profile.display_name || "";
-  if (profile.created_at) {
-    const since = new Date(profile.created_at).toLocaleDateString("en-GB", {
-      day: "numeric", month: "long", year: "numeric",
-    });
-    els.memberSince.textContent = `Member since ${since}`;
-  }
+function renderSignedOut() {
+  currentUser = null;
+  renderHeader(null);
+  showView("auth");
 }
 
 async function logout() {
-  await supabase.auth.signOut();
-  // onAuthStateChange renders the signed-out view.
+  try { await api("/logout", { method: "POST", auth: true }); } catch { /* already gone */ }
+  setToken("");
+  renderSignedOut();
 }
 
 /* ---------------- tabs ---------------- */
@@ -144,20 +145,18 @@ els.signupForm.addEventListener("submit", async (e) => {
   if (!email || !password) return setMsg(els.authMsg, "Fill in your email and a password.", "error");
   setBusy(els.signupBtn, true);
   setMsg(els.authMsg, "Creating your account…");
-  const { data, error } = await supabase.auth.signUp({
-    email,
-    password,
-    options: {
-      data: { display_name: displayName || undefined },
-      emailRedirectTo: window.location.origin + "/",
-    },
-  });
-  setBusy(els.signupBtn, false);
-  if (error) return setMsg(els.authMsg, friendlyError(error, "Sign-up failed."), "error");
-  if (data.session) {
-    setMsg(els.authMsg, "Account created — welcome!", "ok");
-  } else {
+  try {
+    await api("/signup", {
+      method: "POST",
+      body: { email, password, displayName, siteOrigin: window.location.origin },
+    });
     setMsg(els.authMsg, "Account created — check your inbox to confirm your email, then log in.", "ok");
+    selectTab(false);
+    els.loginEmail.value = email;
+  } catch (err) {
+    setMsg(els.authMsg, err.message, "error");
+  } finally {
+    setBusy(els.signupBtn, false);
   }
 });
 
@@ -168,73 +167,151 @@ els.loginForm.addEventListener("submit", async (e) => {
   if (!email || !password) return setMsg(els.authMsg, "Fill in your email and password.", "error");
   setBusy(els.loginBtn, true);
   setMsg(els.authMsg, "Logging in…");
-  const { error } = await supabase.auth.signInWithPassword({ email, password });
-  setBusy(els.loginBtn, false);
-  if (error) setMsg(els.authMsg, friendlyError(error, "Log-in failed."), "error");
-  // Success: onAuthStateChange switches to the account view.
+  els.resendBtn.hidden = true;
+  try {
+    const data = await api("/login", { method: "POST", body: { email, password } });
+    setToken(data.token);
+    renderAccount(data.user);
+    setMsg(els.profileMsg, "");
+  } catch (err) {
+    setMsg(els.authMsg, err.message, "error");
+    if (err.code === "unconfirmed") els.resendBtn.hidden = false;
+  } finally {
+    setBusy(els.loginBtn, false);
+  }
+});
+
+els.resendBtn.addEventListener("click", async () => {
+  const email = els.loginEmail.value.trim();
+  if (!email) return setMsg(els.authMsg, "Fill in your email above first.", "error");
+  setBusy(els.resendBtn, true);
+  try {
+    const data = await api("/resend-confirmation", {
+      method: "POST",
+      body: { email, siteOrigin: window.location.origin },
+    });
+    setMsg(els.authMsg, data.message, "ok");
+    els.resendBtn.hidden = true;
+  } catch (err) {
+    setMsg(els.authMsg, err.message, "error");
+  } finally {
+    setBusy(els.resendBtn, false);
+  }
 });
 
 els.forgotBtn.addEventListener("click", async () => {
   const email = els.loginEmail.value.trim();
   if (!email) return setMsg(els.authMsg, "Type your email above first, then click “Forgot your password?”.", "error");
   setMsg(els.authMsg, "Sending reset email…");
-  const { error } = await supabase.auth.resetPasswordForEmail(email, {
-    redirectTo: window.location.origin + "/",
-  });
-  if (error) return setMsg(els.authMsg, friendlyError(error, "Couldn't send the reset email."), "error");
-  setMsg(els.authMsg, "Password reset email sent — check your inbox.", "ok");
+  try {
+    const data = await api("/forgot", {
+      method: "POST",
+      body: { email, siteOrigin: window.location.origin },
+    });
+    setMsg(els.authMsg, data.message, "ok");
+  } catch (err) {
+    setMsg(els.authMsg, err.message, "error");
+  }
 });
 
 els.profileForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (!currentUser) return;
   setBusy(els.saveProfileBtn, true);
   setMsg(els.profileMsg, "Saving…");
-  const displayName = els.displayName.value.trim() || null;
-  const { error } = await supabase
-    .from("profiles")
-    .update({ display_name: displayName })
-    .eq("id", currentUser.id);
-  setBusy(els.saveProfileBtn, false);
-  if (error) return setMsg(els.profileMsg, friendlyError(error, "Couldn't save."), "error");
-  setMsg(els.profileMsg, "Saved.", "ok");
+  try {
+    const data = await api("/profile", {
+      method: "PATCH",
+      auth: true,
+      body: { display_name: els.displayName.value },
+    });
+    renderAccount(data.user);
+    setMsg(els.profileMsg, "Saved.", "ok");
+  } catch (err) {
+    setMsg(els.profileMsg, err.message, "error");
+  } finally {
+    setBusy(els.saveProfileBtn, false);
+  }
+});
+
+els.changePwForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  if (els.newPassword2.value.length < 6) {
+    return setMsg(els.changePwMsg, "Use at least 6 characters.", "error");
+  }
+  setBusy(els.changePwBtn, true);
+  try {
+    await api("/change-password", {
+      method: "POST",
+      auth: true,
+      body: {
+        currentPassword: els.currentPassword.value,
+        newPassword: els.newPassword2.value,
+      },
+    });
+    els.currentPassword.value = "";
+    els.newPassword2.value = "";
+    setMsg(els.changePwMsg, "Password updated.", "ok");
+  } catch (err) {
+    setMsg(els.changePwMsg, err.message, "error");
+  } finally {
+    setBusy(els.changePwBtn, false);
+  }
 });
 
 els.logoutBtn.addEventListener("click", logout);
 
 els.recoveryForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  const password = els.newPassword.value;
-  if (password.length < 6) return setMsg(els.recoveryMsg, "Use at least 6 characters.", "error");
+  if (els.newPassword.value.length < 6) {
+    return setMsg(els.recoveryMsg, "Use at least 6 characters.", "error");
+  }
   setBusy(els.recoveryBtn, true);
-  const { error } = await supabase.auth.updateUser({ password });
-  setBusy(els.recoveryBtn, false);
-  if (error) return setMsg(els.recoveryMsg, friendlyError(error, "Couldn't update the password."), "error");
-  recovering = false;
-  els.newPassword.value = "";
-  const { data } = await supabase.auth.getSession();
-  await renderSession(data.session);
-  if (currentUser) setMsg(els.profileMsg, "Password updated.", "ok");
+  try {
+    await api("/reset", {
+      method: "POST",
+      body: { token: resetToken, password: els.newPassword.value },
+    });
+    resetToken = "";
+    els.newPassword.value = "";
+    setToken("");
+    renderSignedOut();
+    selectTab(false);
+    setMsg(els.authMsg, "Password updated — log in with your new password.", "ok");
+    window.history.replaceState({}, "", window.location.pathname);
+  } catch (err) {
+    setMsg(els.recoveryMsg, err.message, "error");
+  } finally {
+    setBusy(els.recoveryBtn, false);
+  }
 });
 
-/* ---------------- session wiring ---------------- */
-const { data: { session } } = await supabase.auth.getSession();
-renderSession(session);
+/* ---------------- init ---------------- */
+(function init() {
+  const params = new URLSearchParams(window.location.search);
+  const hashMatch = window.location.hash.match(/#reset=([A-Za-z0-9\-_]+)/);
 
-supabase.auth.onAuthStateChange((event, newSession) => {
-  if (event === "PASSWORD_RECOVERY") {
-    recovering = true;
-    currentUser = newSession?.user ?? null;
-    renderHeader(currentUser);
+  if (hashMatch) {
+    resetToken = hashMatch[1];
+    renderHeader(null);
     showView("recovery");
     els.newPassword.focus();
+    window.history.replaceState({}, "", window.location.pathname);
     return;
   }
-  if (event === "SIGNED_OUT") recovering = false;
-  renderSession(newSession);
-});
 
-// Clean ?code=… from the URL after a reset/confirm redirect (session is already stored).
-if (window.location.search.includes("code=")) {
-  window.history.replaceState({}, "", window.location.pathname);
-}
+  if (params.has("confirmed")) {
+    window.history.replaceState({}, "", window.location.pathname);
+    setMsg(els.authMsg, "E-mail confirmed — log in.", "ok");
+  } else if (params.get("confirm") === "invalid") {
+    window.history.replaceState({}, "", window.location.pathname);
+    setMsg(els.authMsg, "That confirmation link is invalid or has expired — log in and use “Resend” if needed.", "error");
+  }
+
+  if (getToken()) {
+    api("/me", { auth: true })
+      .then((data) => renderAccount(data.user))
+      .catch(() => { setToken(""); renderSignedOut(); });
+  } else {
+    renderSignedOut();
+  }
+})();

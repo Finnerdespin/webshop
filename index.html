@@ -46,6 +46,7 @@
         <input id="loginPassword" type="password" autocomplete="current-password" required />
         <button class="primary-btn" type="submit" id="loginBtn">Log in</button>
         <button class="link-btn" type="button" id="forgotBtn">Forgot your password?</button>
+        <button class="link-btn" type="button" id="resendBtn" hidden>Resend confirmation email</button>
       </form>
 
       <form id="signupForm" hidden novalidate>
@@ -70,8 +71,18 @@
         <input id="displayName" type="text" maxlength="60" placeholder="Not set yet" />
         <button class="primary-btn" type="submit" id="saveProfileBtn">Save display name</button>
       </form>
-      <p class="muted small" id="memberSince"></p>
       <p class="auth-msg" id="profileMsg" role="status" aria-live="polite"></p>
+
+      <form id="changePwForm">
+        <label for="currentPassword">Current password</label>
+        <input id="currentPassword" type="password" autocomplete="current-password" required />
+        <label for="newPassword2">New password</label>
+        <input id="newPassword2" type="password" autocomplete="new-password" minlength="6" required />
+        <button class="ghost-btn" type="submit" id="changePwBtn">Change password</button>
+      </form>
+      <p class="auth-msg" id="changePwMsg" role="status" aria-live="polite"></p>
+
+      <p class="muted small" id="memberSince"></p>
       <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>
     </div>
 
@@ -89,7 +100,7 @@
 </main>
 
 <footer class="footer">
-  <p>Webshop — accounts powered by Supabase Auth.</p>
+  <p>Webshop — accounts in a custom users table (Supabase), mail via Resend.</p>
 </footer>
 
 <script src="config.js"></script>
