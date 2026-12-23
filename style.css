@@ -510,6 +510,10 @@ input[type="text"] {
   border: 1px solid rgba(0,0,0,.18);
 }
 
+.two-part-controls { margin-top: 0.9rem; display: flex; flex-direction: column; gap: 8px; }
+.two-part-controls .part-label { font-size: 0.82rem; font-weight: 650; display: flex; flex-direction: column; gap: 4px; }
+.two-part-controls .order-controls { margin-top: 0; }
+
 .footer {
   color: var(--muted);
   font-size: 0.82rem;

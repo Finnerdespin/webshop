@@ -47,6 +47,7 @@ const els = {
 
 let currentUser = null;
 let resetToken = "";
+let shopFilamentEntries = [];
 
 function getToken() {
   return localStorage.getItem(TOKEN_KEY) || "";
@@ -235,7 +236,9 @@ function renderProducts(products) {
     name.textContent = p.name;
     const price = document.createElement("p");
     price.className = "product-price";
-    price.textContent = formatPrice(p.price_cents);
+    price.textContent = p.two_parts && p.price_other_cents !== null && p.price_other_cents !== undefined
+      ? `${formatPrice(p.price_cents)} – ${formatPrice(p.price_other_cents)}`
+      : formatPrice(p.price_cents);
 
     const swatches = document.createElement("div");
     swatches.className = "product-swatches";
@@ -254,7 +257,11 @@ function renderProducts(products) {
     stock.className = "product-stock" + (totalStock === 0 ? " out" : "");
     stock.textContent = totalStock === 0 ? "Out of stock" : `In stock (${totalStock})`;
 
-    body.append(name, price, swatches, stock);
+    if (p.two_parts) {
+      body.append(name, price);
+    } else {
+      body.append(name, price, swatches, stock);
+    }
 
     if (p.grams > 0) {
       const grams = document.createElement("p");
@@ -272,7 +279,17 @@ function renderProducts(products) {
     }
 
     if (currentUser) {
-      body.append(orderControls(p));
+      if (p.two_parts) {
+        if (shopFilamentEntries.length) body.append(twoPartControls(p));
+        else {
+          const hint = document.createElement("p");
+          hint.className = "product-stock";
+          hint.textContent = "No shop filaments configured yet.";
+          body.append(hint);
+        }
+      } else {
+        body.append(orderControls(p));
+      }
     } else {
       const hint = document.createElement("p");
       hint.className = "product-stock";
@@ -337,6 +354,94 @@ function orderControls(product) {
   return wrap;
 }
 
+function twoPartControls(product) {
+  const wrap = document.createElement("div");
+  wrap.className = "two-part-controls";
+
+  const selects = [];
+  for (let i = 0; i < 2; i++) {
+    const label = document.createElement("label");
+    label.className = "part-label";
+    label.textContent = `Part ${i + 1} colour`;
+    const select = document.createElement("select");
+    select.className = "order-variant";
+    select.setAttribute("aria-label", `Part ${i + 1} colour for ${product.name}`);
+    shopFilamentEntries.forEach((f, idx) => {
+      const opt = document.createElement("option");
+      opt.value = `${f.line_id}|${f.name}`;
+      opt.textContent = `${f.line_name} ${f.name}`;
+      if (idx === i) opt.selected = true;
+      select.append(opt);
+    });
+    label.append(select);
+    wrap.append(label);
+    selects.push(select);
+  }
+
+  const priceInfo = document.createElement("p");
+  priceInfo.className = "product-stock";
+  const updatePrice = () => {
+    const allBasic = selects.every((s) => s.value.startsWith("pla-basic|"));
+    const unit = allBasic ? product.price_cents : product.price_other_cents;
+    priceInfo.textContent = `${formatPrice(unit)}${allBasic ? " (PLA Basic)" : " (other filament)"}`;
+  };
+  selects.forEach((s) => s.addEventListener("change", updatePrice));
+  updatePrice();
+
+  const row = document.createElement("div");
+  row.className = "order-controls";
+  const qty = document.createElement("input");
+  qty.type = "number";
+  qty.className = "order-qty";
+  qty.min = "1";
+  qty.step = "1";
+  qty.value = "1";
+  qty.setAttribute("aria-label", "Quantity");
+  const btn = document.createElement("button");
+  btn.type = "button";
+  btn.className = "primary-btn order-btn";
+  btn.textContent = "Order";
+  btn.addEventListener("click", () => placeTwoPartOrder(product, selects, qty, btn));
+  row.append(qty, btn);
+  wrap.append(priceInfo, row);
+  return wrap;
+}
+
+async function placeTwoPartOrder(product, selects, qtyInput, btn) {
+  const quantity = Number(qtyInput.value);
+  const parts = selects.map((s) => {
+    const [lineId, ...rest] = s.value.split("|");
+    return { lineId, colorName: rest.join("|") };
+  });
+  setBusy(btn, true);
+  setMsg(els.orderMsg, "Placing order…");
+  try {
+    const data = await ordersFetch("POST", "/api/orders", { productId: product.id, quantity, parts });
+    setMsg(
+      els.orderMsg,
+      `Ordered ${quantity} × ${product.name} (${parts[0].colorName} + ${parts[1].colorName}) — ${formatPrice(data.order.total_cents)} added to your debt.`,
+      "ok",
+    );
+    await loadProducts();
+    await loadMyOrders().catch(() => {});
+    if (currentUser?.role === "owner") await loadOwnerOrders().catch(() => {});
+  } catch (err) {
+    setMsg(els.orderMsg, err.message, "error");
+  } finally {
+    setBusy(btn, false);
+  }
+}
+
+async function loadShopFilamentEntries() {
+  try {
+    const res = await fetch(`${API_BASE}/api/shop-filaments`);
+    const data = await res.json().catch(() => ({}));
+    shopFilamentEntries = data.filaments || [];
+  } catch {
+    shopFilamentEntries = [];
+  }
+}
+
 async function ordersFetch(method, path, body) {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
@@ -396,7 +501,9 @@ function orderRow(order, { withBuyer = false, statusSelect = false } = {}) {
   label.className = "user-label";
   label.textContent =
     (withBuyer && order.buyer_email ? `${order.buyer_email} · ` : "") +
-    `${order.product_name} · ${order.color_name} × ${order.quantity} — ${formatPrice(order.total_cents)}`;
+    (order.part1_name
+      ? `${order.product_name} · ${order.part1_name} + ${order.part2_name} × ${order.quantity} — ${formatPrice(order.total_cents)}`
+      : `${order.product_name} · ${order.color_name} × ${order.quantity} — ${formatPrice(order.total_cents)}`);
 
   row.append(label);
   if (statusSelect) {
@@ -909,7 +1016,7 @@ renderShopFilamentRows();
 
 /* ---------------- init ---------------- */
 addVariantRow();
-loadProducts();
+loadShopFilamentEntries().then(() => loadProducts()).catch(() => loadProducts());
 (function init() {
   const params = new URLSearchParams(window.location.search);
   const hashMatch = window.location.hash.match(/#reset=([A-Za-z0-9\-_]+)/);

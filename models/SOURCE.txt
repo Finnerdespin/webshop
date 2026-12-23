@@ -1,0 +1,9 @@
+Spiral Fidget Cone (35mm dia v2)
+Source: https://www.printables.com/model/950387-spiral-fidget-cone
+Author: VP3D Printing and Design, LLC (@DaveO) on Printables
+License: Creative Commons CC0 (Public Domain) — free to sell, no attribution required
+File:   cone-2-35mm-dia-v2.stl (binary STL, 110,714 triangles)
+Size:   33.7 x 33.7 x 55.0 mm
+Weight: ~19.6 g in PLA (solid volume 15.79 cm3 x 1.24 g/cm3); printed weight varies with walls/infill
+Downloaded: 2026-12-23 via Printables (files.printables.com)
+Note: local only for now — upload via the webshop owner panel when ready to list it.

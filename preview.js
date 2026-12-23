@@ -17,6 +17,7 @@ const els = {
   swatches: $("swatches"), swatchCount: $("swatchCount"),
   nowSwatch: $("nowSwatch"), nowName: $("nowName"), nowHex: $("nowHex"),
   error: $("previewError"), resetView: $("resetView"), spinToggle: $("spinToggle"),
+  partPickers: $("partPickers"), part1Swatches: $("part1Swatches"), part2Swatches: $("part2Swatches"),
 };
 
 const cfg = window.WEBSHOP_CONFIG;
@@ -33,27 +34,75 @@ function showError(msg) {
 let selectedLine = FILAMENT_LINES[0];
 let selected = { name: "Bambu Green", hex: "#00AE42", finish: FILAMENT_LINES[0].finish, lineName: FILAMENT_LINES[0].name };
 
-const material = new THREE.MeshPhysicalMaterial({
-  color: new THREE.Color(selected.hex),
-  roughness: 0.48, metalness: 0, clearcoat: 0.18,
-  envMapIntensity: 0.6, side: THREE.DoubleSide,
-});
+function makeFilamentMaterial(hex = selected.hex) {
+  return new THREE.MeshPhysicalMaterial({
+    color: new THREE.Color(hex),
+    roughness: 0.48, metalness: 0, clearcoat: 0.18,
+    envMapIntensity: 0.6, side: THREE.DoubleSide,
+  });
+}
+const material = makeFilamentMaterial();
+const partMaterials = [makeFilamentMaterial(), makeFilamentMaterial()];
+let twoPartMode = false;
+let shopEntriesCache = [];
+let selectedParts = [null, null];
+
+function applyToMaterial(mat, hex, finish) {
+  const f = finish || selectedLine.finish;
+  mat.color.set(hex);
+  mat.roughness = f.roughness;
+  mat.metalness = f.metalness;
+  mat.clearcoat = f.clearcoat;
+  mat.clearcoatRoughness = 0.35;
+  mat.transmission = f.transmission;
+  mat.thickness = f.transmission > 0 ? 4 : 0;
+  mat.attenuationColor = new THREE.Color(hex);
+  mat.attenuationDistance = f.transmission > 0 ? 18 : Infinity;
+  mat.needsUpdate = true;
+}
 
 function applyFilament() {
-  const f = selected.finish || selectedLine.finish;
-  material.color.set(selected.hex);
-  material.roughness = f.roughness;
-  material.metalness = f.metalness;
-  material.clearcoat = f.clearcoat;
-  material.clearcoatRoughness = 0.35;
-  material.transmission = f.transmission;
-  material.thickness = f.transmission > 0 ? 4 : 0;
-  material.attenuationColor = new THREE.Color(selected.hex);
-  material.attenuationDistance = f.transmission > 0 ? 18 : Infinity;
-  material.needsUpdate = true;
+  applyToMaterial(material, selected.hex, selected.finish || selectedLine.finish);
   els.nowSwatch.style.background = selected.hex;
   els.nowName.textContent = `${selected.lineName || selectedLine.name} · ${selected.name}`;
   els.nowHex.textContent = selected.hex.toUpperCase();
+}
+
+function applyPartFilaments() {
+  selectedParts.forEach((entry, i) => {
+    if (entry) applyToMaterial(partMaterials[i], entry.hex, entry.finish);
+  });
+  const [a, b] = selectedParts;
+  if (a && b) {
+    els.nowSwatch.style.background = a.hex;
+    els.nowName.textContent = `Part 1: ${a.line_name} ${a.name} · Part 2: ${b.line_name} ${b.name}`;
+    els.nowHex.textContent = `${a.hex.toUpperCase()} + ${b.hex.toUpperCase()}`;
+  }
+}
+
+function renderPartSwatches() {
+  [els.part1Swatches, els.part2Swatches].forEach((container, partIdx) => {
+    container.replaceChildren();
+    for (const f of shopEntriesCache) {
+      const btn = document.createElement("button");
+      btn.type = "button";
+      btn.className = "swatch";
+      btn.style.background = f.hex;
+      const cur = selectedParts[partIdx];
+      btn.setAttribute("aria-checked", String(!!cur && cur.line_id === f.line_id && cur.name === f.name));
+      btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
+      const tip = document.createElement("span");
+      tip.className = "tip";
+      tip.textContent = `${f.line_name} · ${f.name} · ${f.hex}`;
+      btn.append(tip);
+      btn.addEventListener("click", () => {
+        selectedParts[partIdx] = f;
+        applyPartFilaments();
+        renderPartSwatches();
+      });
+      container.append(btn);
+    }
+  });
 }
 
 function renderSwatches() {
@@ -131,6 +180,7 @@ async function setupPicker() {
     const entries = data.filaments || [];
     if (entries.length) {
       shopFilamentsMode = true;
+      shopEntriesCache = entries;
       $("lineLabel").hidden = true;
       $("searchLabel").hidden = true;
       els.lineSelect.hidden = true;
@@ -139,11 +189,12 @@ async function setupPicker() {
       selected = { name: first.name, hex: first.hex, finish: first.finish, lineName: first.line_name };
       renderShopSwatches(entries);
       applyFilament();
-      return;
+      return entries;
     }
   } catch { /* fall through to the full catalogue */ }
   renderSwatches();
   applyFilament();
+  return [];
 }
 els.searchInput.addEventListener("input", renderSwatches);
 
@@ -228,6 +279,74 @@ function hasUsableNormals(geometry) {
   return false;
 }
 
+function splitTwoComponents(geometry) {
+  let g = geometry.index ? geometry.toNonIndexed() : geometry;
+  const pos = g.attributes.position;
+  const nor = g.attributes.normal;
+  const triCount = Math.floor(pos.count / 3);
+  if (!triCount) return null;
+  const parent = Array.from({ length: triCount }, (_, i) => i);
+  const find = (x) => {
+    while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
+    return x;
+  };
+  const seen = new Map();
+  const triVol = new Float64Array(triCount);
+  for (let i = 0; i < triCount; i++) {
+    const pts = [];
+    for (let k = 0; k < 3; k++) {
+      const vi = i * 3 + k;
+      const x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
+      pts.push([x, y, z]);
+      const key = `${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
+      if (seen.has(key)) {
+        const a = find(i), b = find(seen.get(key));
+        if (a !== b) parent[a] = b;
+      } else {
+        seen.set(key, i);
+      }
+    }
+    const [a, b, c] = pts;
+    triVol[i] = (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
+  }
+  const comps = new Map();
+  for (let i = 0; i < triCount; i++) {
+    const root = find(i);
+    if (!comps.has(root)) comps.set(root, []);
+    comps.get(root).push(i);
+  }
+  if (comps.size !== 2) return null;
+  const ordered = [...comps.values()]
+    .map((idxs) => ({ idxs, vol: Math.abs(idxs.reduce((s, i) => s + triVol[i], 0)) }))
+    .sort((x, y) => y.vol - x.vol);
+  const newPos = new Float32Array(pos.count * 3);
+  const newNor = nor ? new Float32Array(nor.count * 3) : null;
+  let cursor = 0;
+  g.clearGroups();
+  ordered.forEach((comp, matIdx) => {
+    const start = cursor;
+    for (const ti of comp.idxs) {
+      for (let k = 0; k < 3; k++) {
+        const src = (ti * 3 + k) * 3;
+        const dst = cursor * 3;
+        newPos[dst] = pos.array[src];
+        newPos[dst + 1] = pos.array[src + 1];
+        newPos[dst + 2] = pos.array[src + 2];
+        if (newNor) {
+          newNor[dst] = nor.array[src];
+          newNor[dst + 1] = nor.array[src + 1];
+          newNor[dst + 2] = nor.array[src + 2];
+        }
+        cursor++;
+      }
+    }
+    g.addGroup(start, cursor - start, matIdx);
+  });
+  g.setAttribute("position", new THREE.Float32BufferAttribute(newPos, 3));
+  if (newNor) g.setAttribute("normal", new THREE.Float32BufferAttribute(newNor, 3));
+  return g;
+}
+
 function restyle(object) {
   object.traverse((child) => {
     if (child.isMesh) {
@@ -236,7 +355,13 @@ function restyle(object) {
         g.computeVertexNormals();
         child.geometry = g;
       }
-      child.material = material;
+      if (twoPartMode) {
+        const split = splitTwoComponents(child.geometry);
+        child.geometry = split || child.geometry;
+        child.material = split ? partMaterials : partMaterials[0];
+      } else {
+        child.material = material;
+      }
       child.castShadow = true;
       child.receiveShadow = true;
     }
@@ -281,6 +406,19 @@ async function init() {
       : "This item has no model file to preview.";
     if (!product.has_file) return;
 
+    if (product.two_parts && shopEntriesCache.length) {
+      twoPartMode = true;
+      els.swatches.hidden = true;
+      els.swatchCount.hidden = true;
+      els.partPickers.hidden = false;
+      selectedParts = [shopEntriesCache[0], shopEntriesCache[1] || shopEntriesCache[0]];
+      renderPartSwatches();
+      applyPartFilaments();
+      els.meta.textContent += " · two parts — pick a colour per part";
+    } else if (product.two_parts) {
+      els.meta.textContent += " · two parts (no shop filaments configured — single-colour preview)";
+    }
+
     const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(productId)}/file`, {
       headers: { Authorization: `Bearer ${token}` },
     });
@@ -308,5 +446,4 @@ async function init() {
   }
 }
 
-setupPicker();
-init();
+setupPicker().then(() => init()).catch(() => init());

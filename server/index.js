@@ -417,6 +417,10 @@ function publicProduct(row, variants) {
     name: row.name,
     price_cents: row.price_cents,
     price: row.price_cents / 100,
+    price_other_cents: row.price_other_cents ?? null,
+    two_parts: !!row.two_parts,
+    part1_grams: row.part1_grams ?? 0,
+    part2_grams: row.part2_grams ?? 0,
     grams: row.grams ?? 0,
     thumbnail_url: row.thumbnail_url ?? null,
     has_file: !!row.has_file,
@@ -474,6 +478,21 @@ async function handleCreateProduct(req, res) {
   const grams = Number(body.grams ?? 0);
   if (!Number.isInteger(grams) || grams < 0) {
     return sendJson(req, res, { error: "Grams per item must be a whole number (0 = unknown)." }, 400);
+  }
+
+  const twoParts = body.twoParts === true;
+  let priceOtherCents = null, part1Grams = 0, part2Grams = 0;
+  if (twoParts) {
+    const po = Number(body.priceOther);
+    if (!Number.isFinite(po) || po < 0) {
+      return sendJson(req, res, { error: "Two-part items need a price for other filaments." }, 400);
+    }
+    priceOtherCents = Math.round(po * 100);
+    part1Grams = Number(body.part1Grams ?? 0);
+    part2Grams = Number(body.part2Grams ?? 0);
+    if (!Number.isInteger(part1Grams) || part1Grams < 0 || !Number.isInteger(part2Grams) || part2Grams < 0) {
+      return sendJson(req, res, { error: "Part grams must be whole numbers (0 or more)." }, 400);
+    }
   }
 
   let thumbnailUrl = String(body.thumbnailUrl ?? "").trim();
@@ -538,8 +557,8 @@ async function handleCreateProduct(req, res) {
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      "insert into public.products (name, price_cents, thumbnail_url, grams) values ($1,$2,$3,$4) returning *",
-      [name, priceCents, thumbnailUrl, grams],
+      "insert into public.products (name, price_cents, thumbnail_url, grams, price_other_cents, two_parts, part1_grams, part2_grams) values ($1,$2,$3,$4,$5,$6,$7,$8) returning *",
+      [name, priceCents, thumbnailUrl, grams, priceOtherCents, twoParts, part1Grams, part2Grams],
     );
     const product = rows[0];
     const inserted = [];
@@ -591,6 +610,10 @@ function publicOrder(row) {
     quantity: row.quantity,
     total_cents: row.total_cents,
     filament_grams: row.filament_grams ?? 0,
+    part1_name: row.part1_name ?? null,
+    part1_hex: row.part1_hex ?? null,
+    part2_name: row.part2_name ?? null,
+    part2_hex: row.part2_hex ?? null,
     status: row.status,
     created_at: row.created_at,
   };
@@ -611,6 +634,7 @@ async function handleCreateOrder(req, res) {
   const productId = String(body.productId ?? "");
   const variantId = String(body.variantId ?? "");
   const quantity = Number(body.quantity ?? 1);
+  if (Array.isArray(body.parts)) return handleCreateTwoPartOrder(req, res, user, body, quantity);
   if (!UUID_RE.test(productId) || !UUID_RE.test(variantId)) {
     return sendJson(req, res, { error: "Pick a product and a colour variant." }, 400);
   }
@@ -691,6 +715,103 @@ async function handleCreateOrder(req, res) {
   }
 }
 
+async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
+  const productId = String(body.productId ?? "");
+  if (!UUID_RE.test(productId)) return sendJson(req, res, { error: "Pick a product." }, 400);
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    return sendJson(req, res, { error: "Quantity must be 1 or more." }, 400);
+  }
+  if (body.parts.length !== 2) {
+    return sendJson(req, res, { error: "Choose a filament for both parts." }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows: prows } = await client.query("select * from public.products where id = $1 for update", [productId]);
+    const product = prows[0];
+    if (!product) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "That product doesn't exist." }, 404);
+    }
+    if (!product.two_parts) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "This item isn't made of two parts." }, 400);
+    }
+
+    const { rows: srows } = await client.query(
+      "select filaments from public.shop_settings where id = 1 for update",
+    );
+    const filaments = srows[0]?.filaments || [];
+
+    const parts = [];
+    for (const raw of body.parts) {
+      const lineId = String(raw?.lineId ?? "");
+      const colorName = String(raw?.colorName ?? "").trim();
+      const entry = filaments.find(
+        (f) => f.line_id === lineId && String(f.name).toLowerCase() === colorName.toLowerCase(),
+      );
+      if (!entry) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: `${colorName || "That filament"} isn't one of the shop filaments.` }, 400);
+      }
+      parts.push(entry);
+    }
+
+    const allBasic = parts.every((p) => p.line_id === "pla-basic");
+    const unitPrice = allBasic ? product.price_cents : product.price_other_cents;
+    if (unitPrice === null || unitPrice === undefined) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "No price set for this combination." }, 400);
+    }
+
+    const partGrams = [product.part1_grams || 0, product.part2_grams || 0];
+    const consumed = [0, 0];
+    let settingsChanged = false;
+    for (let i = 0; i < 2; i++) {
+      const entry = parts[i];
+      const idx = filaments.findIndex((f) => f.line_id === entry.line_id && f.name === entry.name);
+      if (idx < 0 || typeof filaments[idx].stock_kg !== "number") continue;
+      const needKg = (partGrams[i] * quantity) / 1000;
+      if (filaments[idx].stock_kg < needKg) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, {
+          error: `Not enough ${entry.line_name} ${entry.name} filament for part ${i + 1}: need ${partGrams[i] * quantity} g, have ${Math.round(filaments[idx].stock_kg * 1000)} g.`,
+        }, 400);
+      }
+      filaments[idx] = { ...filaments[idx], stock_kg: Math.round((filaments[idx].stock_kg - needKg) * 1000) / 1000 };
+      consumed[i] = partGrams[i] * quantity;
+      settingsChanged = true;
+    }
+    if (settingsChanged) {
+      await client.query("update public.shop_settings set filaments = $1::jsonb where id = 1", [JSON.stringify(filaments)]);
+    }
+
+    const { rows: orows } = await client.query(
+      `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents,
+        filament_line_id, filament_name, filament_grams,
+        part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex, part1_grams, part2_grams)
+       values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) returning *`,
+      [
+        user.id, productId, product.name,
+        `${parts[0].name} + ${parts[1].name}`, parts[0].hex,
+        unitPrice, quantity, unitPrice * quantity,
+        parts[0].line_id, parts[0].name, consumed[0] + consumed[1],
+        parts[0].line_id, parts[0].name, parts[0].hex,
+        parts[1].line_id, parts[1].name, parts[1].hex,
+        consumed[0], consumed[1],
+      ],
+    );
+    await client.query("COMMIT");
+    return sendJson(req, res, { order: publicOrder(orows[0]), debt_cents: await debtForUser(user.id) }, 201);
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 async function handleListOrders(req, res) {
   const user = await getSessionUser(req);
   if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
@@ -742,7 +863,7 @@ async function handleSetOrderStatus(req, res, orderId) {
         [order.quantity, order.variant_id],
       );
     }
-    if (status === "cancelled" && (order.filament_grams || 0) > 0 && order.filament_line_id) {
+    if (status === "cancelled" && (order.filament_grams || 0) > 0 && order.filament_line_id && !order.part1_line_id) {
       const { rows: srows } = await client.query(
         "select filaments from public.shop_settings where id = 1 for update",
       );
@@ -755,6 +876,36 @@ async function handleSetOrderStatus(req, res, orderId) {
           ...filaments[idx],
           stock_kg: Math.round((filaments[idx].stock_kg + order.filament_grams / 1000) * 1000) / 1000,
         };
+        await client.query(
+          "update public.shop_settings set filaments = $1::jsonb where id = 1",
+          [JSON.stringify(filaments)],
+        );
+      }
+    }
+    if (status === "cancelled" && order.part1_line_id) {
+      const { rows: srows } = await client.query(
+        "select filaments from public.shop_settings where id = 1 for update",
+      );
+      const filaments = srows[0]?.filaments || [];
+      let changed = false;
+      const partsRefund = [
+        { lineId: order.part1_line_id, name: order.part1_name, grams: order.part1_grams || 0 },
+        { lineId: order.part2_line_id, name: order.part2_name, grams: order.part2_grams || 0 },
+      ];
+      for (const part of partsRefund) {
+        if (!part.grams || !part.lineId) continue;
+        const idx = filaments.findIndex(
+          (f) => f.line_id === part.lineId && f.name === part.name && typeof f.stock_kg === "number",
+        );
+        if (idx >= 0) {
+          filaments[idx] = {
+            ...filaments[idx],
+            stock_kg: Math.round((filaments[idx].stock_kg + part.grams / 1000) * 1000) / 1000,
+          };
+          changed = true;
+        }
+      }
+      if (changed) {
         await client.query(
           "update public.shop_settings set filaments = $1::jsonb where id = 1",
           [JSON.stringify(filaments)],
