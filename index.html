@@ -1,0 +1,98 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Webshop — account</title>
+<meta name="description" content="A simple webshop. Accounts work today; the catalogue is next." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='10' width='24' height='16' rx='2' fill='%2317191c'/%3E%3Cpath d='M10 10V8a6 6 0 0 1 12 0v2' stroke='%2317191c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="#" aria-label="Webshop home">
+    <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><rect x="4" y="10" width="24" height="16" rx="2" fill="currentColor"/><path d="M10 10V8a6 6 0 0 1 12 0v2" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>
+    Webshop
+  </a>
+  <nav class="topnav" aria-label="Main">
+    <a href="#shop">Shop</a>
+    <span id="headerAccount"></span>
+  </nav>
+</header>
+
+<main>
+  <section class="hero">
+    <h1>Accounts work.<br />Products are next.</h1>
+    <p>Create an account or log in below — checkout and the catalogue get built on top of this.</p>
+  </section>
+
+  <section class="shop" id="shop" aria-label="Shop">
+    <h2>Shop</h2>
+    <p class="muted">Nothing for sale yet — the product catalogue is the next step.</p>
+  </section>
+
+  <section class="account-card" id="account" aria-label="Account">
+    <!-- Signed out -->
+    <div id="authView">
+      <div class="tabs" role="tablist" aria-label="Sign in or create account">
+        <button id="tabLogin" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="loginForm">Log in</button>
+        <button id="tabSignup" class="tab" type="button" role="tab" aria-selected="false" aria-controls="signupForm">Create account</button>
+      </div>
+
+      <form id="loginForm" novalidate>
+        <label for="loginEmail">Email</label>
+        <input id="loginEmail" type="email" autocomplete="email" required />
+        <label for="loginPassword">Password</label>
+        <input id="loginPassword" type="password" autocomplete="current-password" required />
+        <button class="primary-btn" type="submit" id="loginBtn">Log in</button>
+        <button class="link-btn" type="button" id="forgotBtn">Forgot your password?</button>
+      </form>
+
+      <form id="signupForm" hidden novalidate>
+        <label for="signupName">Display name</label>
+        <input id="signupName" type="text" autocomplete="name" maxlength="60" placeholder="How should we call you?" />
+        <label for="signupEmail">Email</label>
+        <input id="signupEmail" type="email" autocomplete="email" required />
+        <label for="signupPassword">Password</label>
+        <input id="signupPassword" type="password" autocomplete="new-password" minlength="6" required />
+        <button class="primary-btn" type="submit" id="signupBtn">Create account</button>
+      </form>
+
+      <p class="auth-msg" id="authMsg" role="status" aria-live="polite"></p>
+    </div>
+
+    <!-- Signed in -->
+    <div id="accountView" hidden>
+      <h2>Your account</h2>
+      <p class="muted" id="accountEmail"></p>
+      <form id="profileForm">
+        <label for="displayName">Display name</label>
+        <input id="displayName" type="text" maxlength="60" placeholder="Not set yet" />
+        <button class="primary-btn" type="submit" id="saveProfileBtn">Save display name</button>
+      </form>
+      <p class="muted small" id="memberSince"></p>
+      <p class="auth-msg" id="profileMsg" role="status" aria-live="polite"></p>
+      <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>
+    </div>
+
+    <!-- Password recovery (opened from the reset e-mail link) -->
+    <div id="recoveryView" hidden>
+      <h2>Set a new password</h2>
+      <form id="recoveryForm">
+        <label for="newPassword">New password</label>
+        <input id="newPassword" type="password" autocomplete="new-password" minlength="6" required />
+        <button class="primary-btn" type="submit" id="recoveryBtn">Update password</button>
+      </form>
+      <p class="auth-msg" id="recoveryMsg" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <p>Webshop — accounts powered by Supabase Auth.</p>
+</footer>
+
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

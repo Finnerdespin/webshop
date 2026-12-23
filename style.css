@@ -1,0 +1,176 @@
+:root {
+  --bg: #f6f5f2;
+  --card: #ffffff;
+  --ink: #17191c;
+  --muted: #6b7280;
+  --line: #e3e1db;
+  --accent: #17191c;
+  --accent-hover: #2c2f34;
+  --danger: #b3261e;
+  --ok: #137333;
+  --radius: 14px;
+  --font: system-ui, -apple-system, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+}
+
+* { box-sizing: border-box; }
+[hidden] { display: none !important; }
+
+body {
+  margin: 0;
+  font-family: var(--font);
+  background: var(--bg);
+  color: var(--ink);
+  min-height: 100vh;
+  display: flex;
+  flex-direction: column;
+}
+
+button, input { font: inherit; }
+:focus-visible { outline: 3px solid #9db8e8; outline-offset: 2px; }
+.muted { color: var(--muted); }
+.small { font-size: 0.85rem; }
+
+/* ---------- header ---------- */
+.topbar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding: 0.9rem 1.4rem;
+  border-bottom: 1px solid var(--line);
+  background: var(--card);
+}
+.brand {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  color: var(--ink);
+  text-decoration: none;
+  font-weight: 800;
+  font-size: 1.15rem;
+  letter-spacing: -0.01em;
+}
+.brand-mark { width: 26px; height: 26px; }
+.topnav { display: flex; align-items: center; gap: 1.1rem; font-size: 0.95rem; }
+.topnav a { color: var(--ink); text-decoration: none; }
+.topnav a:hover { text-decoration: underline; }
+.header-user { color: var(--muted); }
+.header-btn {
+  border: 1px solid var(--line);
+  background: var(--card);
+  border-radius: 999px;
+  padding: 0.4rem 0.85rem;
+  cursor: pointer;
+}
+.header-btn:hover { border-color: var(--ink); }
+
+/* ---------- layout ---------- */
+main {
+  flex: 1;
+  width: min(880px, 100% - 2rem);
+  margin: 0 auto;
+  padding: 2.5rem 0 3rem;
+  display: flex;
+  flex-direction: column;
+  gap: 2.5rem;
+}
+
+.hero h1 {
+  font-size: clamp(2rem, 5vw, 3.2rem);
+  line-height: 1.05;
+  letter-spacing: -0.02em;
+  margin: 0 0 0.8rem;
+}
+.hero p { color: var(--muted); margin: 0; max-width: 36rem; }
+
+.shop h2, .account-card h2 { font-size: 1.25rem; margin: 0 0 0.6rem; }
+.shop p { margin: 0; }
+
+/* ---------- account card ---------- */
+.account-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1.6rem;
+  max-width: 440px;
+}
+
+.tabs { display: flex; gap: 0.4rem; margin-bottom: 1.2rem; }
+.tab {
+  border: 1px solid var(--line);
+  background: var(--bg);
+  border-radius: 999px;
+  padding: 0.45rem 1rem;
+  cursor: pointer;
+  font-weight: 600;
+}
+.tab.active { background: var(--ink); color: #fff; border-color: var(--ink); }
+
+form label {
+  display: block;
+  font-size: 0.85rem;
+  font-weight: 650;
+  margin: 0.9rem 0 0.35rem;
+}
+form label:first-of-type { margin-top: 0; }
+
+input[type="email"],
+input[type="password"],
+input[type="text"] {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+}
+
+.primary-btn {
+  display: block;
+  width: 100%;
+  margin-top: 1.1rem;
+  padding: 0.7rem 1rem;
+  border: none;
+  border-radius: 10px;
+  background: var(--accent);
+  color: #fff;
+  font-weight: 700;
+  cursor: pointer;
+}
+.primary-btn:hover { background: var(--accent-hover); }
+.primary-btn:disabled, .ghost-btn:disabled { opacity: 0.6; cursor: wait; }
+
+.ghost-btn {
+  border: 1px solid var(--line);
+  background: #fff;
+  border-radius: 10px;
+  padding: 0.55rem 0.95rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+.ghost-btn:hover { border-color: var(--ink); }
+
+.link-btn {
+  display: block;
+  margin: 0.7rem auto 0;
+  background: none;
+  border: none;
+  color: var(--muted);
+  text-decoration: underline;
+  cursor: pointer;
+  padding: 0.2rem;
+}
+.link-btn:hover { color: var(--ink); }
+
+.auth-msg { margin: 1rem 0 0; font-size: 0.92rem; min-height: 1.2em; }
+.auth-msg.error { color: var(--danger); }
+.auth-msg.ok { color: var(--ok); }
+
+#memberSince { margin-top: 1rem; }
+
+.footer {
+  color: var(--muted);
+  font-size: 0.82rem;
+  padding: 0 1.4rem 1.2rem;
+}
+.footer p { margin: 0; }
