@@ -32,6 +32,7 @@ const els = {
   productThumbnail: $("productThumbnail"), variantRows: $("variantRows"),
   addVariantBtn: $("addVariantBtn"), addProductBtn: $("addProductBtn"),
   shopMsg: $("shopMsg"), shopEmpty: $("shopEmpty"), productGrid: $("productGrid"),
+  productFile: $("productFile"), productFileInfo: $("productFileInfo"),
   orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"),
@@ -246,6 +247,14 @@ function renderProducts(products) {
     stock.textContent = totalStock === 0 ? "Out of stock" : `In stock (${totalStock})`;
 
     body.append(name, price, swatches, stock);
+
+    if (p.has_file) {
+      const preview = document.createElement("a");
+      preview.className = "preview-link";
+      preview.href = `preview.html?product=${encodeURIComponent(p.id)}`;
+      preview.textContent = `Preview 3D (${p.file_format?.toUpperCase()})`;
+      body.append(preview);
+    }
 
     if (currentUser) {
       body.append(orderControls(p));
@@ -498,6 +507,22 @@ function readVariantRows() {
 
 els.addVariantBtn.addEventListener("click", () => addVariantRow());
 
+els.productFile.addEventListener("change", () => {
+  const file = els.productFile.files[0];
+  els.productFileInfo.textContent = file
+    ? `${file.name} · ${(file.size / 1024).toFixed(0)} KB`
+    : "No file chosen — members can't preview this item in 3D.";
+});
+
+function fileToBase64(file) {
+  return new Promise((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error("Couldn't read the model file."));
+    reader.onload = () => resolve(String(reader.result).split(",")[1] || "");
+    reader.readAsDataURL(file);
+  });
+}
+
 els.addProductForm.addEventListener("submit", async (e) => {
   e.preventDefault();
   const payload = {
@@ -506,6 +531,16 @@ els.addProductForm.addEventListener("submit", async (e) => {
     thumbnailUrl: els.productThumbnail.value.trim(),
     variants: readVariantRows(),
   };
+  const modelFile = els.productFile.files[0];
+  if (modelFile) {
+    payload.fileName = modelFile.name;
+    try {
+      payload.fileBase64 = await fileToBase64(modelFile);
+    } catch (err) {
+      setMsg(els.shopMsg, err.message, "error");
+      return;
+    }
+  }
   setBusy(els.addProductBtn, true);
   setMsg(els.shopMsg, "Adding item…");
   try {
@@ -521,6 +556,7 @@ els.addProductForm.addEventListener("submit", async (e) => {
     if (!res.ok) throw new Error(data.error || "Couldn't add the item.");
     setMsg(els.shopMsg, `Added “${data.product.name}”.`, "ok");
     els.addProductForm.reset();
+    els.productFileInfo.textContent = "No file chosen — members can't preview this item in 3D.";
     els.variantRows.replaceChildren();
     addVariantRow();
     await loadProducts();

@@ -90,12 +90,12 @@ function publicUser(row) {
   };
 }
 
-function readJson(req) {
+function readJson(req, maxBytes = 1_000_000) {
   return new Promise((resolve) => {
     let data = "";
     req.on("data", (chunk) => {
       data += chunk;
-      if (data.length > 1_000_000) req.destroy();
+      if (data.length > maxBytes) req.destroy();
     });
     req.on("end", () => {
       try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); }
@@ -417,6 +417,9 @@ function publicProduct(row, variants) {
     price_cents: row.price_cents,
     price: row.price_cents / 100,
     thumbnail_url: row.thumbnail_url ?? null,
+    has_file: !!row.has_file,
+    file_name: row.file_name ?? null,
+    file_format: row.file_format ?? null,
     created_at: row.created_at,
     variants: variants.map((v) => ({
       id: v.id,
@@ -429,7 +432,10 @@ function publicProduct(row, variants) {
 
 async function listProducts() {
   const { rows: products } = await pool.query(
-    "select * from public.products order by created_at desc",
+    `select p.*, pf.file_name, pf.file_format, (pf.product_id is not null) as has_file
+     from public.products p
+     left join public.product_files pf on pf.product_id = p.id
+     order by p.created_at desc`,
   );
   if (!products.length) return [];
   const { rows: variants } = await pool.query(
@@ -447,10 +453,12 @@ async function handleListProducts(req, res) {
   return sendJson(req, res, { products: await listProducts() });
 }
 
+const MAX_FILE_BYTES = 10 * 1024 * 1024;
+
 async function handleCreateProduct(req, res) {
   const owner = await requireOwner(req, res);
   if (!owner) return;
-  const body = await readJson(req);
+  const body = await readJson(req, 16_000_000);
 
   const name = String(body.name ?? "").trim().slice(0, 120);
   if (!name) return sendJson(req, res, { error: "Give the item a name." }, 400);
@@ -499,6 +507,26 @@ async function handleCreateProduct(req, res) {
     variants.push({ colorName, colorHex, stock });
   }
 
+  // Optional model file (.stl/.3mf), sent base64-encoded by the owner form.
+  let modelFile = null;
+  if (body.fileBase64 !== undefined || body.fileName !== undefined) {
+    const fileName = String(body.fileName ?? "").trim().slice(0, 200);
+    const ext = fileName.split(".").pop()?.toLowerCase();
+    if (!fileName || (ext !== "stl" && ext !== "3mf")) {
+      return sendJson(req, res, { error: "Model file must be a .stl or .3mf file." }, 400);
+    }
+    const b64 = String(body.fileBase64 ?? "").replace(/\s+/g, "");
+    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
+      return sendJson(req, res, { error: "Model file data is invalid." }, 400);
+    }
+    const data = Buffer.from(b64, "base64");
+    if (!data.length) return sendJson(req, res, { error: "Model file is empty." }, 400);
+    if (data.length > MAX_FILE_BYTES) {
+      return sendJson(req, res, { error: "Model file is too large (max 10 MB)." }, 400);
+    }
+    modelFile = { fileName, format: ext, data };
+  }
+
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
@@ -516,7 +544,18 @@ async function handleCreateProduct(req, res) {
       );
       inserted.push(vrows[0]);
     }
+    if (modelFile) {
+      await client.query(
+        "insert into public.product_files (product_id, file_name, file_format, file_data) values ($1,$2,$3,$4)",
+        [product.id, modelFile.fileName, modelFile.format, modelFile.data],
+      );
+    }
     await client.query("COMMIT");
+    if (modelFile) {
+      product.has_file = true;
+      product.file_name = modelFile.fileName;
+      product.file_format = modelFile.format;
+    }
     return sendJson(req, res, { product: publicProduct(product, inserted) }, 201);
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
@@ -677,6 +716,27 @@ async function handleSetOrderStatus(req, res, orderId) {
   }
 }
 
+async function handleGetProductFile(req, res, productId) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to preview this item." }, 401);
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
+    return sendJson(req, res, { error: "Item not found." }, 404);
+  }
+  const { rows } = await pool.query(
+    "select file_name, file_format, file_data from public.product_files where product_id = $1",
+    [productId],
+  );
+  const file = rows[0];
+  if (!file) return sendJson(req, res, { error: "This item has no model file." }, 404);
+  const type = file.file_format === "3mf" ? "model/3mf" : "model/stl";
+  res.writeHead(200, {
+    "Content-Type": type,
+    "Content-Length": file.file_data.length,
+    "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(file.file_name)}`,
+  });
+  return res.end(file.file_data);
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -710,6 +770,9 @@ const STATIC_FILES = new Map([
   ["/style.css", ["style.css", "text/css; charset=utf-8"]],
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/config.js", ["config.js", "text/javascript; charset=utf-8"]],
+  ["/preview.html", ["preview.html", "text/html; charset=utf-8"]],
+  ["/preview.js", ["preview.js", "text/javascript; charset=utf-8"]],
+  ["/filaments.js", ["filaments.js", "text/javascript; charset=utf-8"]],
 ]);
 
 function serveStatic(req, res, pathname) {
@@ -738,6 +801,17 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   if (route === "GET /api/health") return sendJson(req, res, { ok: true });
+
+  const fileMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/file$/);
+  if (req.method === "GET" && fileMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handleGetProductFile(req, res, decodeURIComponent(fileMatch[1]));
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
 
   const orderMatch = url.pathname.match(/^\/api\/orders\/([^/]+)$/);
   if (req.method === "PATCH" && orderMatch) {

@@ -38,7 +38,8 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 ## Products
 
 - Anyone can browse: `GET /api/products` returns every item with its colour variants and stock.
-- Only the owner can add items: `POST /api/products` with `{name, price, thumbnailUrl, variants: [{colorName, colorHex, stock}]}` — price is in euros and stored as cents, thumbnails are image URLs, and each colour variant carries its own stock. The shop grid shows members the items; the add-item form only renders for owners.
+- Only the owner can add items: `POST /api/products` with `{name, price, thumbnailUrl, variants: [{colorName, colorHex, stock}], fileName?, fileBase64?}` — price is in euros and stored as cents, thumbnails are image URLs, each colour variant carries its own stock, and the optional `.stl`/`.3mf` model file (base64, max 10 MB) is stored in `public.product_files`. The shop grid shows members the items; the add-item form only renders for owners.
+- Members preview the model in 3D on `preview.html?product=<id>` (login required; the file is streamed from `GET /api/products/:id/file`). The viewer + Bambu Lab filament catalogue are reused from the `bambu-filament-preview` project (`filaments.js`, Three.js STL/3MF loaders) — pick a filament line/colour and the model re-renders in that finish.
 
 ## Roles
 

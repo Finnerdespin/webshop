@@ -39,6 +39,9 @@
         <input id="productPrice" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="12.95" />
         <label for="productThumbnail">Thumbnail URL</label>
         <input id="productThumbnail" type="url" placeholder="https://example.com/mug.jpg" />
+        <label for="productFile">Model file (.stl / .3mf, optional)</label>
+        <input id="productFile" type="file" accept=".stl,.3mf" />
+        <p class="muted small" id="productFileInfo">No file chosen — members can't preview this item in 3D.</p>
 
         <label>Colour variants</label>
         <div id="variantRows"></div>

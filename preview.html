@@ -1,0 +1,74 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Webshop — 3D preview</title>
+<meta name="description" content="Preview a shop item's STL/3MF model in Bambu Lab filament colours." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='10' width='24' height='16' rx='2' fill='%2317191c'/%3E%3Cpath d='M10 10V8a6 6 0 0 1 12 0v2' stroke='%2317191c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css" />
+<script type="importmap">
+{
+  "imports": {
+    "three": "https://cdn.jsdelivr.net/npm/three@0.170.0/build/three.module.js",
+    "three/addons/": "https://cdn.jsdelivr.net/npm/three@0.170.0/examples/jsm/"
+  }
+}
+</script>
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="index.html" aria-label="Back to the shop">
+    <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><rect x="4" y="10" width="24" height="16" rx="2" fill="currentColor"/><path d="M10 10V8a6 6 0 0 1 12 0v2" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>
+    Webshop
+  </a>
+  <nav class="topnav" aria-label="Main">
+    <a href="index.html#shop">Shop</a>
+    <a href="index.html#account">Account</a>
+  </nav>
+</header>
+
+<main>
+  <div class="preview-layout">
+    <aside class="preview-panel" aria-label="Filament picker">
+      <h2 id="previewTitle">3D preview</h2>
+      <p class="muted small" id="previewMeta">Loading…</p>
+
+      <label class="field-label" for="lineSelect">Filament line</label>
+      <select id="lineSelect"></select>
+
+      <label class="field-label" for="searchInput">Search colours</label>
+      <input type="search" id="searchInput" placeholder="e.g. green, pink, gray…" autocomplete="off" />
+
+      <div class="swatches" id="swatches" role="radiogroup" aria-label="Filament colours"></div>
+      <p class="muted small" id="swatchCount"></p>
+
+      <div class="preview-now">
+        <span class="now-swatch" id="nowSwatch"></span>
+        <div>
+          <p class="now-name" id="nowName">—</p>
+          <p class="muted small" id="nowHex">—</p>
+        </div>
+      </div>
+      <p class="muted small">Colour &amp; finish approximate Bambu Lab's official hex values.</p>
+      <p class="auth-msg error" id="previewError" role="alert" hidden></p>
+    </aside>
+
+    <section class="preview-stage" id="stage">
+      <div class="preview-toolbar">
+        <button id="resetView" type="button">Reset view</button>
+        <button id="spinToggle" type="button" aria-pressed="true">Auto-rotate: on</button>
+      </div>
+      <p class="preview-hint">Drag to orbit · scroll to zoom · right-drag to pan</p>
+    </section>
+  </div>
+</main>
+
+<footer class="footer">
+  <p>Unofficial fan tool. Bambu Lab names belong to Bambu Lab. Hex values from Bambu Lab's official filament hex-code tables.</p>
+</footer>
+
+<script src="config.js"></script>
+<script type="module" src="preview.js"></script>
+</body>
+</html>
