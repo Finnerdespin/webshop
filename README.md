@@ -1,6 +1,6 @@
 # Webshop
 
-A simple webshop, built step by step. This version is the **account system**: sign up, e-mail confirmation, log in/out, password reset and change, and an editable display name.
+A simple webshop, built step by step. This version is the **account system**: sign up, e-mail confirmation, log in/out, password reset and change, an editable display name, and **roles** (`owner` / `member`).
 
 Accounts do **not** use Supabase Auth. Users live in a custom `public.users` table in Supabase Postgres (bcrypt password hashes via pgcrypto, hashed confirmation/reset/session tokens). Everything — site + account API — runs as one Node service on **Render** (`server/index.js`), and e-mail is sent with Resend from `noreply@webshop.finnrijnhout.com`. No secrets live in Supabase or in the frontend; they are Render environment variables.
 
@@ -32,5 +32,12 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 
 - `20261223130000_create_profiles_account_system.sql` — first iteration (Supabase Auth + `profiles`); superseded below.
 - `20261223140000_custom_users_table.sql` — drops that setup and creates `public.users`, `public.auth_tokens`, `public.sessions` (RLS enabled, no policies — only the Render backend connects, as the Postgres owner), plus `hash_password` / `verify_password` helpers.
+- `20261223150000_add_user_roles.sql` — adds `users.role` (`owner`/`member`, default `member`) and backfills the earliest account to owner.
 
-The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password and logout under `/api/auth/*`, sending mail via the Resend API.
+## Roles
+
+- **Member** (default on sign-up): customer account — profile, password, orders later.
+- **Owner** (shop admin): everything a member can do, plus a user-management panel in the account view (`GET /api/auth/users`, `PATCH /api/auth/users/:id/role`). The first account becomes owner automatically when no owner exists yet.
+- The last owner can never be demoted (the API rejects it with 400), and role changes are owner-only (403 for members) — including via `PATCH /api/auth/profile`, which ignores any `role` field.
+
+The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, and logout under `/api/auth/*`, sending mail via the Resend API.

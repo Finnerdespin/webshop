@@ -77,11 +77,14 @@ function validSiteOrigin(value) {
 const sha256Hex = (input) => crypto.createHash("sha256").update(input).digest("hex");
 const randomToken = () => crypto.randomBytes(32).toString("base64url");
 
+const ROLES = ["owner", "member"];
+
 function publicUser(row) {
   return {
     id: row.id,
     email: row.email,
     display_name: row.display_name ?? null,
+    role: row.role ?? "member",
     email_verified_at: row.email_verified_at ?? null,
     created_at: row.created_at,
   };
@@ -211,8 +214,12 @@ async function handleSignup(req, res) {
   if (existing.rows[0]) return sendJson(req, res, { error: "An account with that e-mail already exists — try logging in." }, 409);
 
   const hash = await hashPassword(password);
+  // Bootstrap: the first account becomes owner when none exists yet;
+  // everyone else signs up as member.
   const { rows } = await pool.query(
-    "insert into public.users (email, password_hash, display_name) values ($1,$2,$3) returning *",
+    `insert into public.users (email, password_hash, display_name, role)
+     values ($1,$2,$3, case when exists (select 1 from public.users where role = 'owner') then 'member' else 'owner' end)
+     returning *`,
     [email, hash, displayName],
   );
   const user = rows[0];
@@ -348,6 +355,59 @@ async function handleChangePassword(req, res) {
   return sendJson(req, res, { message: "Password updated." });
 }
 
+/* ---------------- roles (owner = shop admin, member = customer) ---------------- */
+
+async function requireOwner(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) {
+    sendJson(req, res, { error: "Not logged in." }, 401);
+    return null;
+  }
+  if (user.role !== "owner") {
+    sendJson(req, res, { error: "Only the owner can do that." }, 403);
+    return null;
+  }
+  return user;
+}
+
+async function handleListUsers(req, res) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  const { rows } = await pool.query(
+    "select id, email, display_name, role, email_verified_at, created_at from public.users order by created_at asc",
+  );
+  return sendJson(req, res, { users: rows.map(publicUser) });
+}
+
+async function handleSetUserRole(req, res, userId) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(userId)) {
+    return sendJson(req, res, { error: "User not found." }, 404);
+  }
+  const body = await readJson(req);
+  const role = String(body.role ?? "");
+  if (!ROLES.includes(role)) {
+    return sendJson(req, res, { error: "Role must be 'owner' or 'member'." }, 400);
+  }
+  const { rows: targetRows } = await pool.query("select * from public.users where id = $1", [userId]);
+  const target = targetRows[0];
+  if (!target) return sendJson(req, res, { error: "User not found." }, 404);
+  if (target.role === "owner" && role === "member") {
+    const { rows: countRows } = await pool.query(
+      "select count(*)::int as owners from public.users where role = 'owner'",
+    );
+    if (countRows[0].owners <= 1) {
+      return sendJson(req, res, { error: "Can't demote the last owner." }, 400);
+    }
+  }
+  const { rows } = await pool.query(
+    "update public.users set role = $1 where id = $2 returning *",
+    [role, userId],
+  );
+  return sendJson(req, res, { user: publicUser(rows[0]) });
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -366,6 +426,7 @@ const apiRoutes = {
   "PATCH /api/auth/profile": handleProfile,
   "POST /api/auth/change-password": handleChangePassword,
   "POST /api/auth/logout": handleLogout,
+  "GET /api/auth/users": handleListUsers,
 };
 
 /* ---------------- static site ---------------- */
@@ -404,6 +465,17 @@ const server = http.createServer(async (req, res) => {
     return res.end();
   }
   if (route === "GET /api/health") return sendJson(req, res, { ok: true });
+
+  const roleMatch = url.pathname.match(/^\/api\/auth\/users\/([^/]+)\/role$/);
+  if (req.method === "PATCH" && roleMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handleSetUserRole(req, res, decodeURIComponent(roleMatch[1]));
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
 
   const handler = apiRoutes[route];
   if (handler) {

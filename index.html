@@ -83,6 +83,15 @@
       <p class="auth-msg" id="changePwMsg" role="status" aria-live="polite"></p>
 
       <p class="muted small" id="memberSince"></p>
+      <p class="role-line"><span class="role-badge" id="roleBadge"></span></p>
+
+      <div id="ownerPanel" hidden>
+        <h3>Users</h3>
+        <p class="muted small">Only the owner sees this. Changing a role takes effect immediately.</p>
+        <div id="usersList"></div>
+        <p class="auth-msg" id="usersMsg" role="status" aria-live="polite"></p>
+      </div>
+
       <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>
     </div>
 

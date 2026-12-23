@@ -24,6 +24,8 @@ const els = {
   newPassword2: $("newPassword2"), changePwBtn: $("changePwBtn"), changePwMsg: $("changePwMsg"),
   recoveryForm: $("recoveryForm"), newPassword: $("newPassword"),
   recoveryBtn: $("recoveryBtn"), recoveryMsg: $("recoveryMsg"),
+  roleBadge: $("roleBadge"), ownerPanel: $("ownerPanel"),
+  usersList: $("usersList"), usersMsg: $("usersMsg"),
 };
 
 let currentUser = null;
@@ -105,6 +107,64 @@ function renderAccount(user) {
         day: "numeric", month: "long", year: "numeric",
       })}`
     : "";
+  const isOwner = user.role === "owner";
+  els.roleBadge.textContent = isOwner ? "Owner" : "Member";
+  els.roleBadge.classList.toggle("is-owner", isOwner);
+  els.ownerPanel.hidden = !isOwner;
+  if (isOwner) loadUsers().catch(() => {});
+}
+
+/* ---------------- owner: user roles ---------------- */
+
+async function loadUsers() {
+  const data = await api("/users", { auth: true });
+  els.usersList.replaceChildren();
+  for (const u of data.users) {
+    const row = document.createElement("div");
+    row.className = "user-row";
+
+    const label = document.createElement("span");
+    label.className = "user-label";
+    label.textContent =
+      (u.display_name ? `${u.display_name} · ` : "") +
+      u.email +
+      (u.email_verified_at ? "" : " · unconfirmed");
+
+    const select = document.createElement("select");
+    select.className = "role-select";
+    select.setAttribute("aria-label", `Role for ${u.email}`);
+    for (const role of ["member", "owner"]) {
+      const opt = document.createElement("option");
+      opt.value = role;
+      opt.textContent = role === "owner" ? "Owner" : "Member";
+      if (u.role === role) opt.selected = true;
+      select.append(opt);
+    }
+    select.addEventListener("change", () => setUserRole(u, select));
+
+    row.append(label, select);
+    els.usersList.append(row);
+  }
+}
+
+async function setUserRole(user, select) {
+  const role = select.value;
+  select.disabled = true;
+  setMsg(els.usersMsg, "Saving…");
+  try {
+    const data = await api(`/users/${encodeURIComponent(user.id)}/role`, {
+      method: "PATCH",
+      auth: true,
+      body: { role },
+    });
+    if (currentUser && data.user.id === currentUser.id) renderAccount(data.user);
+    setMsg(els.usersMsg, `${data.user.email} is now ${data.user.role}.`, "ok");
+    await loadUsers().catch(() => {});
+  } catch (err) {
+    setMsg(els.usersMsg, err.message, "error");
+    select.disabled = false;
+    select.value = user.role;
+  }
 }
 
 function renderSignedOut() {
