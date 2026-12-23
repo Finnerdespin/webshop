@@ -3,7 +3,7 @@ services:
     name: webshop
     runtime: node
     plan: free
-    buildCommand: npm install --prefix server
+    buildCommand: npm install
     startCommand: node server/index.js
     healthCheckPath: /api/health
     envVars:

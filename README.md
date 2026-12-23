@@ -7,14 +7,14 @@ Accounts do **not** use Supabase Auth. Users live in a custom `public.users` tab
 ## Run locally
 
 ```bash
-npm install --prefix server
+npm install
 DATABASE_URL="<supabase pooler url>" RESEND_API_KEY="<resend key>" node server/index.js
 # open http://localhost:3000
 ```
 
 ## Deploy on Render
 
-This repo ships a `render.yaml` Blueprint (web service `webshop`): build `npm install --prefix server`, start `node server/index.js`, health check `/api/health`. Or create the web service manually with those commands from the repo root.
+This repo ships a `render.yaml` Blueprint (web service `webshop`): build `npm install`, start `node server/index.js`, health check `/api/health`. Or create the web service manually with those commands, Root Directory left blank (the `package.json` lives at the repo root; the server code is in `server/`).
 
 ### Render environment variables
 

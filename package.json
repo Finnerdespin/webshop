@@ -1,0 +1,16 @@
+{
+  "name": "webshop",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Simple webshop. Backend in server/ (serves the static site + account API on Render), data in Supabase Postgres, mail via Resend.",
+  "scripts": {
+    "start": "node server/index.js"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "pg": "^8.13.1"
+  }
+}
