@@ -35,7 +35,7 @@ const els = {
   productFile: $("productFile"), productFileInfo: $("productFileInfo"),
   orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
-  ownerOrdersMsg: $("ownerOrdersMsg"),
+  ownerOrdersMsg: $("ownerOrdersMsg"), printQueueList: $("printQueueList"),
   shopFilamentUrl: $("shopFilamentUrl"), verifyFilamentBtn: $("verifyFilamentBtn"),
   verifyResult: $("verifyResult"), verifySwatch: $("verifySwatch"),
   verifyText: $("verifyText"), verifyMeta: $("verifyMeta"),
@@ -135,6 +135,7 @@ function renderAccount(user) {
   if (isOwner) {
     loadUsers().catch(() => {});
     loadOwnerOrders().catch(() => {});
+    loadPrintQueue().catch(() => {});
     loadShopFilaments().catch(() => {});
   }
 }
@@ -556,6 +557,52 @@ async function loadOwnerOrders() {
   }
 }
 
+async function loadPrintQueue() {
+  const data = await ordersFetch("GET", "/api/orders/print-queue");
+  els.printQueueList.replaceChildren();
+  if (!data.groups.length) {
+    const p = document.createElement("p");
+    p.className = "muted small";
+    p.textContent = "Nothing to print right now.";
+    els.printQueueList.append(p);
+    return;
+  }
+  for (const g of data.groups) {
+    const box = document.createElement("div");
+    box.className = "print-group";
+
+    const head = document.createElement("div");
+    head.className = "print-group-head";
+    const dot = document.createElement("span");
+    dot.className = "shop-dot";
+    if (g.color_hex) dot.style.background = g.color_hex;
+    const name = document.createElement("p");
+    name.className = "now-name";
+    name.textContent = g.line_name ? `${g.line_name} ${g.color_name}` : g.color_name;
+    const total = document.createElement("span");
+    total.className = "print-total";
+    total.textContent = `${g.total_grams} g`;
+    head.append(dot, name, total);
+    box.append(head);
+
+    for (const item of g.items) {
+      const row = document.createElement("div");
+      row.className = "print-item";
+      const label = document.createElement("span");
+      label.textContent =
+        `${item.quantity}× ${item.product_name}` +
+        (item.part ? ` — ${item.part}` : "") +
+        ` · ${item.buyer_email} (${item.status})`;
+      const grams = document.createElement("span");
+      grams.className = "grams";
+      grams.textContent = `${item.grams} g`;
+      row.append(label, grams);
+      box.append(row);
+    }
+    els.printQueueList.append(box);
+  }
+}
+
 async function setOrderStatus(order, select) {
   const status = select.value;
   select.disabled = true;
@@ -564,6 +611,7 @@ async function setOrderStatus(order, select) {
     await ordersFetch("PATCH", `/api/orders/${encodeURIComponent(order.id)}`, { status });
     setMsg(els.ownerOrdersMsg, `Order for ${order.product_name} is now ${status}.`, "ok");
     await loadOwnerOrders().catch(() => {});
+    await loadPrintQueue().catch(() => {});
     await loadMyOrders().catch(() => {});
     await loadProducts().catch(() => {});
   } catch (err) {

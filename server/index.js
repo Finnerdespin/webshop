@@ -1144,6 +1144,99 @@ async function handleResolveShopFilament(req, res) {
   });
 }
 
+/* ---------------- print queue (owner): pending+paid orders grouped per filament colour ---------------- */
+
+const LINE_NAME_BY_ID = new Map(FILAMENT_LINES.map((l) => [l.id, l.name]));
+
+async function handlePrintQueue(req, res) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  const { rows } = await pool.query(
+    `select o.*, u.email as buyer_email,
+            p.grams as product_grams, p.part1_grams, p.part2_grams, p.two_parts
+     from public.orders o
+     join public.users u on u.id = o.user_id
+     left join public.products p on p.id = o.product_id
+     where o.status in ('pending', 'paid')
+     order by o.created_at asc`,
+  );
+  const { rows: srows } = await pool.query("select filaments from public.shop_settings where id = 1");
+  const shopFilaments = srows[0]?.filaments || [];
+
+  const groups = new Map();
+  const addItem = (key, lineId, lineName, colorName, colorHex, item) => {
+    if (!groups.has(key)) {
+      groups.set(key, {
+        key,
+        line_id: lineId ?? null,
+        line_name: lineName ?? null,
+        color_name: colorName,
+        color_hex: colorHex ?? null,
+        total_grams: 0,
+        items: [],
+      });
+    }
+    const g = groups.get(key);
+    g.total_grams += item.grams;
+    g.items.push(item);
+  };
+
+  for (const o of rows) {
+    const baseItem = {
+      order_id: o.id,
+      product_name: o.product_name,
+      quantity: o.quantity,
+      status: o.status,
+      buyer_email: o.buyer_email,
+      created_at: o.created_at,
+    };
+    if (o.part1_line_id || o.part2_line_id) {
+      const parts = [
+        { lineId: o.part1_line_id, name: o.part1_name, hex: o.part1_hex, grams: (o.part1_grams || 0) * o.quantity, label: "Part 1" },
+        { lineId: o.part2_line_id, name: o.part2_name, hex: o.part2_hex, grams: (o.part2_grams || 0) * o.quantity, label: "Part 2" },
+      ];
+      for (const part of parts) {
+        if (!part.lineId) continue;
+        addItem(
+          `${part.lineId}:${String(part.name).toLowerCase()}`,
+          part.lineId,
+          LINE_NAME_BY_ID.get(part.lineId) || part.lineId,
+          part.name,
+          part.hex,
+          { ...baseItem, part: part.label, grams: part.grams },
+        );
+      }
+    } else {
+      const grams = o.filament_grams > 0 ? o.filament_grams : (o.product_grams || 0) * o.quantity;
+      let lineId = o.filament_line_id || null;
+      let lineName = lineId ? LINE_NAME_BY_ID.get(lineId) || lineId : null;
+      let hex = o.color_hex;
+      if (!lineId) {
+        const match = shopFilaments.find((f) => String(f.name).toLowerCase() === String(o.color_name).toLowerCase());
+        if (match) {
+          lineId = match.line_id;
+          lineName = match.line_name;
+          hex = match.hex;
+        }
+      }
+      addItem(
+        lineId ? `${lineId}:${String(o.color_name).toLowerCase()}` : `color:${String(o.color_name).toLowerCase()}`,
+        lineId,
+        lineName,
+        o.color_name,
+        hex,
+        { ...baseItem, part: null, grams },
+      );
+    }
+  }
+
+  const sorted = [...groups.values()].sort((a, b) => b.total_grams - a.total_grams);
+  return sendJson(req, res, {
+    groups: sorted,
+    total_grams: sorted.reduce((s, g) => s + g.total_grams, 0),
+  });
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -1167,6 +1260,7 @@ const apiRoutes = {
   "POST /api/products": handleCreateProduct,
   "POST /api/orders": handleCreateOrder,
   "GET /api/orders": handleListOrders,
+  "GET /api/orders/print-queue": handlePrintQueue,
   "GET /api/shop-filaments": handleGetShopFilaments,
   "PUT /api/shop-filaments": handleSetShopFilaments,
   "POST /api/shop-filaments/resolve": handleResolveShopFilament,

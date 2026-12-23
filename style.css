@@ -514,6 +514,24 @@ input[type="text"] {
 .two-part-controls .part-label { font-size: 0.82rem; font-weight: 650; display: flex; flex-direction: column; gap: 4px; }
 .two-part-controls .order-controls { margin-top: 0; }
 
+/* print queue (owner panel) */
+.print-group {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.8rem 1rem;
+  margin-bottom: 0.8rem;
+  background: #fff;
+}
+.print-group-head { display: flex; align-items: center; gap: 0.6rem; }
+.print-group-head .now-name { margin: 0; font-weight: 700; }
+.print-total { margin-left: auto; font-weight: 800; flex: none; }
+.print-item {
+  display: flex; justify-content: space-between; gap: 0.8rem;
+  font-size: 0.88rem; color: var(--muted);
+  padding: 0.35rem 0; border-top: 1px solid var(--line); margin-top: 0.35rem;
+}
+.print-item .grams { flex: none; font-weight: 650; color: var(--ink); }
+
 .footer {
   color: var(--muted);
   font-size: 0.82rem;
