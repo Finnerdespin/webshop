@@ -2,8 +2,6 @@
 // (custom users table in Supabase Postgres, bcrypt password hashes,
 // e-mail via Resend). No Supabase Auth involved.
 
-import { FILAMENT_LINES } from "./filaments.js";
-
 const cfg = window.WEBSHOP_CONFIG;
 const API_BASE = (cfg.apiBase || "").replace(/\/$/, "");
 const AUTH_BASE = `${API_BASE}/api/auth`;
@@ -38,7 +36,10 @@ const els = {
   orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"),
-  shopLineSelect: $("shopLineSelect"), shopSwatches: $("shopSwatches"),
+  shopFilamentUrl: $("shopFilamentUrl"), verifyFilamentBtn: $("verifyFilamentBtn"),
+  verifyResult: $("verifyResult"), verifySwatch: $("verifySwatch"),
+  verifyText: $("verifyText"), verifyMeta: $("verifyMeta"),
+  confirmAddFilamentBtn: $("confirmAddFilamentBtn"), cancelVerifyBtn: $("cancelVerifyBtn"),
   shopStockList: $("shopStockList"),
   shopFilamentCount: $("shopFilamentCount"),
   saveShopFilamentsBtn: $("saveShopFilamentsBtn"), shopFilamentsMsg: $("shopFilamentsMsg"),
@@ -755,57 +756,32 @@ els.recoveryForm.addEventListener("submit", async (e) => {
   }
 });
 
-/* ---------------- owner: shop-wide filaments ---------------- */
+/* ---------------- owner: shop-wide filaments (URL only, double-verified) ---------------- */
 
-const shopFilamentKey = (lineId, colorName) => `${lineId}:${colorName.toLowerCase()}`;
-let selectedShopFilaments = new Map();
+let shopEntries = []; // {line_id, line_name, name, hex, finish, stock_kg}
+let pendingVerified = null;
 
-for (const line of FILAMENT_LINES) {
-  const opt = document.createElement("option");
-  opt.value = line.id;
-  opt.textContent = `${line.name} (${line.colors.length} colours)`;
-  els.shopLineSelect.append(opt);
+function shopFilamentPayload() {
+  return shopEntries.map((f) => ({
+    lineId: f.line_id,
+    colorName: f.name,
+    stock_kg: typeof f.stock_kg === "number" ? f.stock_kg : null,
+  }));
 }
 
-function renderShopSwatches() {
-  const line = FILAMENT_LINES.find((l) => l.id === els.shopLineSelect.value) || FILAMENT_LINES[0];
-  els.shopSwatches.replaceChildren();
-  for (const [name, hex] of line.colors) {
-    const key = shopFilamentKey(line.id, name);
-    const btn = document.createElement("button");
-    btn.type = "button";
-    btn.className = "swatch";
-    btn.style.background = hex;
-    btn.setAttribute("aria-pressed", String(selectedShopFilaments.has(key)));
-    btn.setAttribute("aria-label", `${line.name} ${name}, ${hex}`);
-    const tip = document.createElement("span");
-    tip.className = "tip";
-    tip.textContent = `${name} · ${hex}`;
-    btn.append(tip);
-    btn.addEventListener("click", () => {
-      if (selectedShopFilaments.has(key)) selectedShopFilaments.delete(key);
-      else selectedShopFilaments.set(key, { lineId: line.id, colorName: name, stockKg: null });
-      renderShopSwatches();
-    });
-    els.shopSwatches.append(btn);
-  }
-  const n = selectedShopFilaments.size;
-  els.shopFilamentCount.textContent = n
-    ? `${n} selected — these apply to every product preview.`
-    : "None selected — previews offer the full Bambu Lab catalogue.";
-  renderShopStockList();
-}
-
-function renderShopStockList() {
+function renderShopFilamentRows() {
   els.shopStockList.replaceChildren();
-  for (const [key, entry] of selectedShopFilaments) {
-    const line = FILAMENT_LINES.find((l) => l.id === entry.lineId);
+  for (const f of shopEntries) {
     const row = document.createElement("div");
     row.className = "shop-stock-row";
 
+    const dot = document.createElement("span");
+    dot.className = "shop-dot";
+    dot.style.background = f.hex;
+
     const label = document.createElement("span");
     label.className = "user-label";
-    label.textContent = `${line?.name || entry.lineId} · ${entry.colorName}`;
+    label.textContent = `${f.line_name} · ${f.name}`;
 
     const input = document.createElement("input");
     input.type = "number";
@@ -814,62 +790,122 @@ function renderShopStockList() {
     input.step = "0.001";
     input.inputMode = "decimal";
     input.placeholder = "kg (empty = untracked)";
-    input.value = entry.stockKg ?? "";
-    input.setAttribute("aria-label", `Kilograms in stock of ${entry.colorName}`);
+    input.value = typeof f.stock_kg === "number" ? String(f.stock_kg) : "";
+    input.setAttribute("aria-label", `Kilograms in stock of ${f.name}`);
     input.addEventListener("input", () => {
-      const current = selectedShopFilaments.get(key);
-      if (current) current.stockKg = input.value === "" ? null : Number(input.value);
+      f.stock_kg = input.value === "" ? null : Number(input.value);
     });
 
-    row.append(label, input);
+    const removeBtn = document.createElement("button");
+    removeBtn.type = "button";
+    removeBtn.className = "shop-remove";
+    removeBtn.textContent = "Remove";
+    removeBtn.addEventListener("click", () => removeShopFilament(f));
+
+    row.append(dot, label, input, removeBtn);
     els.shopStockList.append(row);
   }
+  const n = shopEntries.length;
+  els.shopFilamentCount.textContent = n
+    ? `${n} shop filament${n === 1 ? "" : "s"} — apply to every product preview.`
+    : "None yet — previews offer the full Bambu Lab catalogue. Add one with a verified link above.";
 }
 
 async function loadShopFilaments() {
   const res = await fetch(`${API_BASE}/api/shop-filaments`);
   const data = await res.json().catch(() => ({}));
-  selectedShopFilaments = new Map();
-  for (const f of data.filaments || []) {
-    selectedShopFilaments.set(shopFilamentKey(f.line_id, f.name), {
-      lineId: f.line_id,
-      colorName: f.name,
-      stockKg: typeof f.stock_kg === "number" ? f.stock_kg : null,
-    });
-  }
-  renderShopSwatches();
+  shopEntries = data.filaments || [];
+  renderShopFilamentRows();
 }
 
-els.shopLineSelect.addEventListener("change", renderShopSwatches);
+async function saveShopFilaments(okMsg) {
+  const data = await ordersFetch("PUT", "/api/shop-filaments", { filaments: shopFilamentPayload() });
+  shopEntries = data.filaments || [];
+  renderShopFilamentRows();
+  if (okMsg) setMsg(els.shopFilamentsMsg, okMsg, "ok");
+  return data;
+}
+
+async function removeShopFilament(entry) {
+  shopEntries = shopEntries.filter((f) => f !== entry);
+  renderShopFilamentRows();
+  try {
+    await saveShopFilaments(`Removed ${entry.line_name} ${entry.name}.`);
+  } catch (err) {
+    setMsg(els.shopFilamentsMsg, err.message, "error");
+    loadShopFilaments().catch(() => {});
+  }
+}
 
 els.saveShopFilamentsBtn.addEventListener("click", async () => {
   setBusy(els.saveShopFilamentsBtn, true);
   setMsg(els.shopFilamentsMsg, "Saving…");
   try {
-    const data = await ordersFetch("PUT", "/api/shop-filaments", {
-      filaments: [...selectedShopFilaments.values()].map((v) => ({
-        lineId: v.lineId,
-        colorName: v.colorName,
-        stock_kg: v.stockKg ?? null,
-      })),
-    });
-    selectedShopFilaments = new Map();
-    for (const f of data.filaments || []) {
-      selectedShopFilaments.set(shopFilamentKey(f.line_id, f.name), {
-        lineId: f.line_id,
-        colorName: f.name,
-        stockKg: typeof f.stock_kg === "number" ? f.stock_kg : null,
-      });
-    }
-    renderShopSwatches();
-    setMsg(els.shopFilamentsMsg, `Saved — ${data.filaments.length} shop filament${data.filaments.length === 1 ? "" : "s"} now apply to all previews.`, "ok");
+    await saveShopFilaments("Kilo's saved.");
   } catch (err) {
     setMsg(els.shopFilamentsMsg, err.message, "error");
   } finally {
     setBusy(els.saveShopFilamentsBtn, false);
   }
 });
-renderShopSwatches();
+
+function hideVerifyResult() {
+  pendingVerified = null;
+  els.verifyResult.hidden = true;
+}
+
+async function verifyFilamentFromUrl() {
+  const url = els.shopFilamentUrl.value.trim();
+  if (!url) return setMsg(els.shopFilamentsMsg, "Paste a Bambu Lab PLA product link first.", "error");
+  setBusy(els.verifyFilamentBtn, true);
+  setMsg(els.shopFilamentsMsg, "Verifying link against the store page…");
+  hideVerifyResult();
+  try {
+    const data = await ordersFetch("POST", "/api/shop-filaments/resolve", { url });
+    pendingVerified = data;
+    const f = data.filament;
+    els.verifySwatch.style.background = f.hex;
+    els.verifyText.textContent = `${f.line_name} · ${f.name} (${f.hex.toUpperCase()})`;
+    els.verifyMeta.textContent = `${data.product_title} · variant ${data.variant_id} — verified against the live store page and the official catalogue.`;
+    els.verifyResult.hidden = false;
+    setMsg(els.shopFilamentsMsg, "");
+  } catch (err) {
+    setMsg(els.shopFilamentsMsg, err.message, "error");
+  } finally {
+    setBusy(els.verifyFilamentBtn, false);
+  }
+}
+
+els.verifyFilamentBtn.addEventListener("click", verifyFilamentFromUrl);
+els.shopFilamentUrl.addEventListener("keydown", (e) => {
+  if (e.key === "Enter") { e.preventDefault(); verifyFilamentFromUrl(); }
+});
+els.cancelVerifyBtn.addEventListener("click", () => {
+  hideVerifyResult();
+  els.shopFilamentUrl.value = "";
+  setMsg(els.shopFilamentsMsg, "");
+});
+els.confirmAddFilamentBtn.addEventListener("click", async () => {
+  if (!pendingVerified) return;
+  const f = pendingVerified.filament;
+  if (shopEntries.some((x) => x.line_id === f.line_id && x.name === f.name)) {
+    setMsg(els.shopFilamentsMsg, `${f.line_name} ${f.name} is already a shop filament.`, "error");
+    return;
+  }
+  setBusy(els.confirmAddFilamentBtn, true);
+  try {
+    shopEntries = [...shopEntries, { ...f, stock_kg: null }];
+    await saveShopFilaments(`Added ${f.line_name} ${f.name} — applies to every product preview.`);
+    hideVerifyResult();
+    els.shopFilamentUrl.value = "";
+  } catch (err) {
+    setMsg(els.shopFilamentsMsg, err.message, "error");
+    loadShopFilaments().catch(() => {});
+  } finally {
+    setBusy(els.confirmAddFilamentBtn, false);
+  }
+});
+renderShopFilamentRows();
 
 /* ---------------- init ---------------- */
 addVariantRow();

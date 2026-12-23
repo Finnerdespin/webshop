@@ -860,6 +860,139 @@ async function handleSetShopFilaments(req, res) {
   return sendJson(req, res, { filaments: rows[0].filaments });
 }
 
+/* ---- add shop filament by URL, verified twice: live store page + catalogue ---- */
+
+const LINE_BY_HANDLE = new Map();
+for (const line of FILAMENT_LINES) {
+  const m = String(line.storeUrl || "").match(/\/products\/([^/?]+)/);
+  if (m) LINE_BY_HANDLE.set(m[1], line);
+  if (line.handle) LINE_BY_HANDLE.set(line.handle, line);
+}
+for (const [alias, id] of [["pla-silk-filament", "pla-silk"], ["pla-matte-filament", "pla-matte"]]) {
+  const line = FILAMENT_LINES.find((l) => l.id === id);
+  if (line) LINE_BY_HANDLE.set(alias, line);
+}
+
+const normalizeName = (s) => String(s || "").toLowerCase().replace(/[^a-z0-9]+/g, " ").trim();
+
+function colorNameFromVariant(variantName) {
+  let s = String(variantName || "").split(" / ")[0].trim();
+  s = s.replace(/\s*\([^)]*\)\s*$/, "").trim();
+  const dash = s.indexOf(" - ");
+  return dash >= 0 ? s.slice(dash + 3).trim() : s;
+}
+
+async function fetchStoreVariants(host, handle) {
+  const url = `https://${host}/en/products/${handle}`;
+  const res = await fetch(url, {
+    headers: {
+      "User-Agent": "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 Chrome/124 Safari/537.36",
+      "Accept-Language": "en",
+    },
+    signal: AbortSignal.timeout(25000),
+  });
+  if (!res.ok) throw new Error(`store page responded ${res.status}`);
+  const html = await res.text();
+
+  const variants = [];
+  const seen = new Set();
+  let title = "";
+  const visit = (node) => {
+    if (Array.isArray(node)) return node.forEach(visit);
+    if (!node || typeof node !== "object") return;
+    if (node["@type"] === "Product" && node.hasVariant && typeof node.name === "string" && !title) {
+      title = node.name;
+    }
+    for (const v of node.hasVariant || []) {
+      const id = String(v.sku || "");
+      if (id && !seen.has(id)) {
+        seen.add(id);
+        variants.push({ id, name: v.name || "", image: v.image || "" });
+      }
+    }
+    Object.values(node).forEach(visit);
+  };
+  for (const block of html.matchAll(/<script[^>]+type="application\/ld\+json"[^>]*>([\s\S]*?)<\/script>/gi)) {
+    try { visit(JSON.parse(block[1])); } catch { /* not usable JSON-LD */ }
+  }
+  if (!variants.length) {
+    const flat = html.replace(/\\"/g, '"');
+    const re = /"sku":\s*"(\d+)"[^}]*?"image":\s*"([^"]+)"[^}]*?"name":\s*"([^"]+)"/g;
+    let m;
+    while ((m = re.exec(flat)) !== null) {
+      if (!seen.has(m[1])) { seen.add(m[1]); variants.push({ id: m[1], image: m[2], name: m[3] }); }
+    }
+  }
+  if (!title && variants.length) {
+    const first = String(variants[0].name).split(" / ")[0].replace(/\s*\([^)]*\)\s*$/, "");
+    title = first.split(" - ")[0].trim();
+  }
+  return { title, variants };
+}
+
+async function handleResolveShopFilament(req, res) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  const body = await readJson(req);
+  let url;
+  try {
+    url = new URL(String(body.url ?? "").trim());
+  } catch {
+    return sendJson(req, res, { error: "That doesn't look like a link — paste the full Bambu Lab product URL." }, 400);
+  }
+  const host = url.hostname.toLowerCase();
+  if (!/(^|\.)bambulab\.com$/.test(host)) {
+    return sendJson(req, res, { error: "That link isn't from bambulab.com — verification failed." }, 400);
+  }
+  const handle = url.pathname.match(/\/products\/([a-z0-9-]+)/i)?.[1]?.toLowerCase();
+  const variantId = url.searchParams.get("id") || "";
+  if (!handle) return sendJson(req, res, { error: "Couldn't find a product in that link — it should look like …/products/pla-marble?id=…" }, 400);
+  if (!variantId) {
+    return sendJson(req, res, { error: "The URL needs an exact variant (?id=…) — open the colour on the store page and copy that link." }, 400);
+  }
+  const fetchHost = host === "bambulab.com" ? "eu.store.bambulab.com" : host;
+
+  let product;
+  try {
+    product = await fetchStoreVariants(fetchHost, handle);
+  } catch (e) {
+    console.error("store fetch failed", e);
+    return sendJson(req, res, { error: "Couldn't load that product page — verification failed." }, 502);
+  }
+  if (!product.variants.length) {
+    return sendJson(req, res, { error: "No variants found on that page — verification failed." }, 400);
+  }
+  const title = product.title || handle;
+  if (!/pla/i.test(handle) && !/\bPLA\b/.test(title)) {
+    return sendJson(req, res, { error: `"${title}" isn't PLA — only PLA filament links can be added.` }, 400);
+  }
+  const variant = product.variants.find((v) => v.id === variantId);
+  if (!variant) {
+    return sendJson(req, res, { error: `Variant id ${variantId} wasn't found on that page — verification failed.` }, 400);
+  }
+  const line = LINE_BY_HANDLE.get(handle);
+  if (!line) {
+    return sendJson(req, res, { error: `"${title}" isn't in the verified catalogue yet (no official hex) — can't add it.` }, 400);
+  }
+  const colorName = colorNameFromVariant(variant.name);
+  const color = line.colors.find(([n]) => normalizeName(n) === normalizeName(colorName));
+  if (!color) {
+    return sendJson(req, res, { error: `Colour “${colorName}” isn't in the ${line.name} catalogue — verification failed.` }, 400);
+  }
+  return sendJson(req, res, {
+    filament: {
+      line_id: line.id,
+      line_name: line.name,
+      name: color[0],
+      hex: color[1],
+      finish: line.finish,
+    },
+    variant_id: variantId,
+    product_title: title,
+    store_url: `https://${fetchHost}/en/products/${handle}?id=${variantId}`,
+  });
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -885,6 +1018,7 @@ const apiRoutes = {
   "GET /api/orders": handleListOrders,
   "GET /api/shop-filaments": handleGetShopFilaments,
   "PUT /api/shop-filaments": handleSetShopFilaments,
+  "POST /api/shop-filaments/resolve": handleResolveShopFilament,
 };
 
 /* ---------------- static site ---------------- */

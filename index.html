@@ -130,13 +130,29 @@
         <p class="auth-msg" id="ownerOrdersMsg" role="status" aria-live="polite"></p>
 
         <h3 class="account-subhead">Shop filaments</h3>
-        <p class="muted small">These filaments apply to the 3D preview of <strong>all</strong> products. Leave empty to offer the full Bambu Lab catalogue.</p>
-        <label class="field-label" for="shopLineSelect">Filament line</label>
-        <select id="shopLineSelect"></select>
-        <div class="swatches" id="shopSwatches"></div>
+        <p class="muted small">Filaments can only be added with a Bambu Lab store link, verified twice (live product page + official catalogue). They apply to the 3D preview of <strong>all</strong> products. Empty list = full catalogue in previews.</p>
+        <label class="field-label" for="shopFilamentUrl">Bambu Lab PLA product URL</label>
+        <div class="url-row">
+          <input type="url" id="shopFilamentUrl" placeholder="https://eu.store.bambulab.com/en/products/pla-marble?id=…"
+                 autocomplete="off" spellcheck="false" />
+          <button class="ghost-btn" type="button" id="verifyFilamentBtn">Verify</button>
+        </div>
+
+        <div class="verify-result" id="verifyResult" hidden>
+          <span class="now-swatch" id="verifySwatch"></span>
+          <div>
+            <p class="now-name" id="verifyText">—</p>
+            <p class="muted small" id="verifyMeta">—</p>
+          </div>
+          <span class="verify-actions">
+            <button class="primary-btn verify-btn" type="button" id="confirmAddFilamentBtn">Confirm add</button>
+            <button class="ghost-btn verify-btn" type="button" id="cancelVerifyBtn">Cancel</button>
+          </span>
+        </div>
+
         <div id="shopStockList"></div>
         <p class="muted small" id="shopFilamentCount"></p>
-        <button class="ghost-btn" type="button" id="saveShopFilamentsBtn">Save shop filaments</button>
+        <button class="ghost-btn" type="button" id="saveShopFilamentsBtn">Save kilo's</button>
         <p class="auth-msg" id="shopFilamentsMsg" role="status" aria-live="polite"></p>
       </div>
 

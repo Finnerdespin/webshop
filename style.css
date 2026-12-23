@@ -485,6 +485,31 @@ input[type="text"] {
   color: var(--ink);
 }
 
+/* URL verification (owner panel) */
+.verify-result {
+  display: flex;
+  align-items: center;
+  gap: 0.8rem;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  padding: 0.8rem 1rem;
+  margin-top: 0.9rem;
+  background: var(--bg);
+}
+.verify-result .now-name { margin: 0; font-weight: 700; }
+.verify-result .muted { margin: 0.1rem 0 0; }
+.verify-actions { margin-left: auto; display: flex; gap: 8px; flex: none; }
+.verify-btn { margin-top: 0; width: auto; padding: 0.55rem 0.9rem; }
+.shop-remove {
+  border: 1px solid var(--line); background: #fff; border-radius: 10px;
+  height: 38px; padding: 0 0.7rem; cursor: pointer; font-weight: 600; flex: none;
+}
+.shop-remove:hover { border-color: var(--danger); color: var(--danger); }
+.shop-dot {
+  width: 22px; height: 22px; border-radius: 50%; flex: none;
+  border: 1px solid rgba(0,0,0,.18);
+}
+
 .footer {
   color: var(--muted);
   font-size: 0.82rem;
