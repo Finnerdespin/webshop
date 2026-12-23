@@ -408,6 +408,124 @@ async function handleSetUserRole(req, res, userId) {
   return sendJson(req, res, { user: publicUser(rows[0]) });
 }
 
+/* ---------------- products (owner adds items, anyone can browse) ---------------- */
+
+function publicProduct(row, variants) {
+  return {
+    id: row.id,
+    name: row.name,
+    price_cents: row.price_cents,
+    price: row.price_cents / 100,
+    thumbnail_url: row.thumbnail_url ?? null,
+    created_at: row.created_at,
+    variants: variants.map((v) => ({
+      id: v.id,
+      color_name: v.color_name,
+      color_hex: v.color_hex,
+      stock: v.stock,
+    })),
+  };
+}
+
+async function listProducts() {
+  const { rows: products } = await pool.query(
+    "select * from public.products order by created_at desc",
+  );
+  if (!products.length) return [];
+  const { rows: variants } = await pool.query(
+    "select * from public.product_variants order by sort_order asc, created_at asc",
+  );
+  const byProduct = new Map();
+  for (const v of variants) {
+    if (!byProduct.has(v.product_id)) byProduct.set(v.product_id, []);
+    byProduct.get(v.product_id).push(v);
+  }
+  return products.map((p) => publicProduct(p, byProduct.get(p.id) || []));
+}
+
+async function handleListProducts(req, res) {
+  return sendJson(req, res, { products: await listProducts() });
+}
+
+async function handleCreateProduct(req, res) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  const body = await readJson(req);
+
+  const name = String(body.name ?? "").trim().slice(0, 120);
+  if (!name) return sendJson(req, res, { error: "Give the item a name." }, 400);
+
+  const priceValue = Number(body.price);
+  if (!Number.isFinite(priceValue) || priceValue < 0) {
+    return sendJson(req, res, { error: "Price must be a number (e.g. 12.95)." }, 400);
+  }
+  const priceCents = Math.round(priceValue * 100);
+
+  let thumbnailUrl = String(body.thumbnailUrl ?? "").trim();
+  if (thumbnailUrl) {
+    try {
+      const u = new URL(thumbnailUrl);
+      if (!["http:", "https:"].includes(u.protocol)) throw new Error("bad protocol");
+      thumbnailUrl = u.toString();
+    } catch {
+      return sendJson(req, res, { error: "Thumbnail must be an http(s) image URL." }, 400);
+    }
+    if (thumbnailUrl.length > 2000) return sendJson(req, res, { error: "Thumbnail URL is too long." }, 400);
+  } else {
+    thumbnailUrl = null;
+  }
+
+  const rawVariants = Array.isArray(body.variants) ? body.variants : [];
+  if (!rawVariants.length || rawVariants.length > 20) {
+    return sendJson(req, res, { error: "Add at least one colour variant (max 20)." }, 400);
+  }
+  const variants = [];
+  const seenColors = new Set();
+  for (const raw of rawVariants) {
+    const colorName = String(raw?.colorName ?? "").trim().slice(0, 60);
+    if (!colorName) return sendJson(req, res, { error: "Every variant needs a colour name." }, 400);
+    const key = colorName.toLowerCase();
+    if (seenColors.has(key)) return sendJson(req, res, { error: `Duplicate colour variant: ${colorName}.` }, 400);
+    seenColors.add(key);
+    let colorHex = String(raw?.colorHex ?? "#888888").trim();
+    if (!/^#[0-9a-f]{6}$/i.test(colorHex)) {
+      return sendJson(req, res, { error: `Colour ${colorName} needs a hex like #C12E1F.` }, 400);
+    }
+    colorHex = colorHex.toUpperCase();
+    const stock = Number(raw?.stock);
+    if (!Number.isInteger(stock) || stock < 0) {
+      return sendJson(req, res, { error: `Stock for ${colorName} must be a whole number (0 or more).` }, 400);
+    }
+    variants.push({ colorName, colorHex, stock });
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      "insert into public.products (name, price_cents, thumbnail_url) values ($1,$2,$3) returning *",
+      [name, priceCents, thumbnailUrl],
+    );
+    const product = rows[0];
+    const inserted = [];
+    for (let i = 0; i < variants.length; i++) {
+      const v = variants[i];
+      const { rows: vrows } = await client.query(
+        "insert into public.product_variants (product_id, color_name, color_hex, stock, sort_order) values ($1,$2,$3,$4,$5) returning *",
+        [product.id, v.colorName, v.colorHex, v.stock, i],
+      );
+      inserted.push(vrows[0]);
+    }
+    await client.query("COMMIT");
+    return sendJson(req, res, { product: publicProduct(product, inserted) }, 201);
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
 async function handleLogout(req, res) {
   const header = req.headers.authorization || "";
   const token = header.replace(/^Bearer\s+/i, "").trim();
@@ -427,6 +545,8 @@ const apiRoutes = {
   "POST /api/auth/change-password": handleChangePassword,
   "POST /api/auth/logout": handleLogout,
   "GET /api/auth/users": handleListUsers,
+  "GET /api/products": handleListProducts,
+  "POST /api/products": handleCreateProduct,
 };
 
 /* ---------------- static site ---------------- */

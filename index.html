@@ -22,13 +22,35 @@
 
 <main>
   <section class="hero">
-    <h1>Accounts work.<br />Products are next.</h1>
-    <p>Create an account or log in below — checkout and the catalogue get built on top of this.</p>
+    <h1>Accounts work.<br />Items are live.</h1>
+    <p>Create an account or log in below. The owner can add items with colour variants; checkout is next.</p>
   </section>
 
   <section class="shop" id="shop" aria-label="Shop">
     <h2>Shop</h2>
-    <p class="muted">Nothing for sale yet — the product catalogue is the next step.</p>
+
+    <div id="ownerAddProduct" hidden>
+      <h3>Add item</h3>
+      <p class="muted small">Owner only. Thumbnail is an image URL; each colour variant has its own stock.</p>
+      <form id="addProductForm">
+        <label for="productName">Name</label>
+        <input id="productName" type="text" maxlength="120" required placeholder="e.g. Ceramic mug" />
+        <label for="productPrice">Price (€)</label>
+        <input id="productPrice" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="12.95" />
+        <label for="productThumbnail">Thumbnail URL</label>
+        <input id="productThumbnail" type="url" placeholder="https://example.com/mug.jpg" />
+
+        <label>Colour variants</label>
+        <div id="variantRows"></div>
+        <button class="ghost-btn" type="button" id="addVariantBtn">+ Colour variant</button>
+
+        <button class="primary-btn" type="submit" id="addProductBtn">Add item</button>
+      </form>
+      <p class="auth-msg" id="shopMsg" role="status" aria-live="polite"></p>
+    </div>
+
+    <p class="muted" id="shopEmpty">Nothing for sale yet.</p>
+    <div class="product-grid" id="productGrid"></div>
   </section>
 
   <section class="account-card" id="account" aria-label="Account">

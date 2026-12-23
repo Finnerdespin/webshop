@@ -33,6 +33,12 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 - `20261223130000_create_profiles_account_system.sql` — first iteration (Supabase Auth + `profiles`); superseded below.
 - `20261223140000_custom_users_table.sql` — drops that setup and creates `public.users`, `public.auth_tokens`, `public.sessions` (RLS enabled, no policies — only the Render backend connects, as the Postgres owner), plus `hash_password` / `verify_password` helpers.
 - `20261223150000_add_user_roles.sql` — adds `users.role` (`owner`/`member`, default `member`) and backfills the earliest account to owner.
+- `20261223160000_create_products.sql` — catalogue: `products` (name, `price_cents`, `thumbnail_url`) and `product_variants` (colour name + hex, per-variant `stock`), RLS enabled with no policies.
+
+## Products
+
+- Anyone can browse: `GET /api/products` returns every item with its colour variants and stock.
+- Only the owner can add items: `POST /api/products` with `{name, price, thumbnailUrl, variants: [{colorName, colorHex, stock}]}` — price is in euros and stored as cents, thumbnails are image URLs, and each colour variant carries its own stock. The shop grid shows members the items; the add-item form only renders for owners.
 
 ## Roles
 

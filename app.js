@@ -3,7 +3,8 @@
 // e-mail via Resend). No Supabase Auth involved.
 
 const cfg = window.WEBSHOP_CONFIG;
-const AUTH_BASE = `${(cfg.apiBase || "").replace(/\/$/, "")}/api/auth`;
+const API_BASE = (cfg.apiBase || "").replace(/\/$/, "");
+const AUTH_BASE = `${API_BASE}/api/auth`;
 const TOKEN_KEY = "webshop_session_token";
 
 const $ = (id) => document.getElementById(id);
@@ -26,6 +27,11 @@ const els = {
   recoveryBtn: $("recoveryBtn"), recoveryMsg: $("recoveryMsg"),
   roleBadge: $("roleBadge"), ownerPanel: $("ownerPanel"),
   usersList: $("usersList"), usersMsg: $("usersMsg"),
+  ownerAddProduct: $("ownerAddProduct"), addProductForm: $("addProductForm"),
+  productName: $("productName"), productPrice: $("productPrice"),
+  productThumbnail: $("productThumbnail"), variantRows: $("variantRows"),
+  addVariantBtn: $("addVariantBtn"), addProductBtn: $("addProductBtn"),
+  shopMsg: $("shopMsg"), shopEmpty: $("shopEmpty"), productGrid: $("productGrid"),
 };
 
 let currentUser = null;
@@ -111,6 +117,7 @@ function renderAccount(user) {
   els.roleBadge.textContent = isOwner ? "Owner" : "Member";
   els.roleBadge.classList.toggle("is-owner", isOwner);
   els.ownerPanel.hidden = !isOwner;
+  els.ownerAddProduct.hidden = !isOwner;
   if (isOwner) loadUsers().catch(() => {});
 }
 
@@ -171,7 +178,176 @@ function renderSignedOut() {
   currentUser = null;
   renderHeader(null);
   showView("auth");
+  els.ownerAddProduct.hidden = true;
 }
+
+/* ---------------- shop: products ---------------- */
+
+const formatPrice = (cents) =>
+  new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" }).format(cents / 100);
+
+async function fetchProducts() {
+  const res = await fetch(`${API_BASE}/api/products`);
+  if (!res.ok) throw new Error("Couldn't load the shop.");
+  return (await res.json()).products || [];
+}
+
+function renderProducts(products) {
+  els.productGrid.replaceChildren();
+  els.shopEmpty.hidden = products.length > 0;
+  for (const p of products) {
+    const card = document.createElement("article");
+    card.className = "product-card";
+
+    if (p.thumbnail_url) {
+      const img = document.createElement("img");
+      img.className = "product-thumb";
+      img.src = p.thumbnail_url;
+      img.alt = p.name;
+      img.loading = "lazy";
+      img.addEventListener("error", () => img.replaceWith(thumbPlaceholder(p.name)));
+      card.append(img);
+    } else {
+      card.append(thumbPlaceholder(p.name));
+    }
+
+    const body = document.createElement("div");
+    body.className = "product-body";
+    const name = document.createElement("h3");
+    name.className = "product-name";
+    name.textContent = p.name;
+    const price = document.createElement("p");
+    price.className = "product-price";
+    price.textContent = formatPrice(p.price_cents);
+
+    const swatches = document.createElement("div");
+    swatches.className = "product-swatches";
+    let totalStock = 0;
+    for (const v of p.variants) {
+      totalStock += v.stock;
+      const dot = document.createElement("span");
+      dot.className = "product-swatch";
+      dot.style.background = v.color_hex;
+      dot.title = `${v.color_name} — ${v.stock} in stock`;
+      dot.setAttribute("aria-label", `${v.color_name}, ${v.stock} in stock`);
+      swatches.append(dot);
+    }
+
+    const stock = document.createElement("p");
+    stock.className = "product-stock" + (totalStock === 0 ? " out" : "");
+    stock.textContent = totalStock === 0 ? "Out of stock" : `In stock (${totalStock})`;
+
+    body.append(name, price, swatches, stock);
+    card.append(body);
+    els.productGrid.append(card);
+  }
+}
+
+function thumbPlaceholder(name) {
+  const div = document.createElement("div");
+  div.className = "product-thumb-placeholder";
+  div.textContent = (name.trim()[0] || "?").toUpperCase();
+  div.setAttribute("aria-hidden", "true");
+  return div;
+}
+
+async function loadProducts() {
+  try {
+    renderProducts(await fetchProducts());
+  } catch (err) {
+    els.shopEmpty.hidden = false;
+    els.shopEmpty.textContent = err.message;
+  }
+}
+
+/* ---------------- shop: add item (owner only) ---------------- */
+
+function addVariantRow({ colorName = "", colorHex = "#888888", stock = 10 } = {}) {
+  const row = document.createElement("div");
+  row.className = "variant-row";
+
+  const nameInput = document.createElement("input");
+  nameInput.type = "text";
+  nameInput.className = "variant-color-name";
+  nameInput.placeholder = "Colour e.g. Red";
+  nameInput.maxLength = 60;
+  nameInput.value = colorName;
+  nameInput.setAttribute("aria-label", "Colour name");
+
+  const hexInput = document.createElement("input");
+  hexInput.type = "color";
+  hexInput.className = "variant-color-hex";
+  hexInput.value = /^#[0-9a-f]{6}$/i.test(colorHex) ? colorHex : "#888888";
+  hexInput.setAttribute("aria-label", "Colour");
+
+  const stockInput = document.createElement("input");
+  stockInput.type = "number";
+  stockInput.className = "variant-stock";
+  stockInput.min = "0";
+  stockInput.step = "1";
+  stockInput.value = String(stock);
+  stockInput.setAttribute("aria-label", "Stock");
+
+  const removeBtn = document.createElement("button");
+  removeBtn.type = "button";
+  removeBtn.className = "variant-remove";
+  removeBtn.textContent = "×";
+  removeBtn.setAttribute("aria-label", "Remove variant");
+  removeBtn.addEventListener("click", () => {
+    if (els.variantRows.children.length <= 1) {
+      setMsg(els.shopMsg, "An item needs at least one colour variant.", "error");
+      return;
+    }
+    row.remove();
+  });
+
+  row.append(nameInput, hexInput, stockInput, removeBtn);
+  els.variantRows.append(row);
+  return row;
+}
+
+function readVariantRows() {
+  return [...els.variantRows.querySelectorAll(".variant-row")].map((row) => ({
+    colorName: row.querySelector(".variant-color-name").value.trim(),
+    colorHex: row.querySelector(".variant-color-hex").value,
+    stock: Number(row.querySelector(".variant-stock").value),
+  }));
+}
+
+els.addVariantBtn.addEventListener("click", () => addVariantRow());
+
+els.addProductForm.addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const payload = {
+    name: els.productName.value.trim(),
+    price: els.productPrice.value,
+    thumbnailUrl: els.productThumbnail.value.trim(),
+    variants: readVariantRows(),
+  };
+  setBusy(els.addProductBtn, true);
+  setMsg(els.shopMsg, "Adding item…");
+  try {
+    const res = await fetch(`${API_BASE}/api/products`, {
+      method: "POST",
+      headers: {
+        "Content-Type": "application/json",
+        Authorization: `Bearer ${getToken()}`,
+      },
+      body: JSON.stringify(payload),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Couldn't add the item.");
+    setMsg(els.shopMsg, `Added “${data.product.name}”.`, "ok");
+    els.addProductForm.reset();
+    els.variantRows.replaceChildren();
+    addVariantRow();
+    await loadProducts();
+  } catch (err) {
+    setMsg(els.shopMsg, err.message, "error");
+  } finally {
+    setBusy(els.addProductBtn, false);
+  }
+});
 
 async function logout() {
   try { await api("/logout", { method: "POST", auth: true }); } catch { /* already gone */ }
@@ -346,6 +522,8 @@ els.recoveryForm.addEventListener("submit", async (e) => {
 });
 
 /* ---------------- init ---------------- */
+addVariantRow();
+loadProducts();
 (function init() {
   const params = new URLSearchParams(window.location.search);
   const hashMatch = window.location.hash.match(/#reset=([A-Za-z0-9\-_]+)/);

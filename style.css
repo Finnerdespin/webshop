@@ -211,6 +211,86 @@ input[type="text"] {
 }
 .role-select:disabled { opacity: 0.6; }
 
+/* ---------- shop ---------- */
+.shop { width: 100%; }
+.shop h3 { margin: 0 0 0.4rem; font-size: 1.05rem; }
+#ownerAddProduct {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1.4rem;
+  margin-bottom: 1.6rem;
+  max-width: 560px;
+}
+#addProductForm input[type="number"] {
+  width: 100%;
+  padding: 0.6rem 0.75rem;
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  background: #fff;
+  color: var(--ink);
+}
+#addProductForm #addVariantBtn { margin-top: 0.4rem; width: auto; }
+
+.variant-row {
+  display: grid;
+  grid-template-columns: 1fr 48px 90px auto;
+  gap: 8px;
+  align-items: center;
+  margin-bottom: 8px;
+}
+.variant-row input[type="text"],
+.variant-row input[type="number"] { margin: 0; }
+.variant-row input[type="color"] {
+  width: 48px; height: 42px; padding: 2px;
+  border: 1px solid var(--line); border-radius: 10px; background: #fff; cursor: pointer;
+}
+.variant-remove {
+  border: 1px solid var(--line); background: #fff; border-radius: 10px;
+  width: 42px; height: 42px; cursor: pointer; font-weight: 700;
+}
+.variant-remove:hover { border-color: var(--danger); color: var(--danger); }
+
+.product-grid {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(220px, 1fr));
+  gap: 1rem;
+  margin-top: 1rem;
+}
+.product-card {
+  background: var(--card);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  overflow: hidden;
+}
+.product-thumb {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  object-fit: cover;
+  display: block;
+  background: var(--bg);
+}
+.product-thumb-placeholder {
+  width: 100%;
+  aspect-ratio: 4 / 3;
+  display: grid;
+  place-items: center;
+  background: var(--bg);
+  color: var(--muted);
+  font-size: 2rem;
+  font-weight: 800;
+}
+.product-body { padding: 1rem; }
+.product-name { margin: 0; font-size: 1.05rem; }
+.product-price { margin: 0.35rem 0 0; font-weight: 700; }
+.product-swatches { display: flex; gap: 6px; flex-wrap: wrap; margin-top: 0.7rem; }
+.product-swatch {
+  width: 22px; height: 22px; border-radius: 50%;
+  border: 1px solid rgba(0,0,0,.18);
+}
+.product-stock { margin: 0.6rem 0 0; font-size: 0.85rem; color: var(--muted); }
+.product-stock.out { color: var(--danger); font-weight: 650; }
+
 .footer {
   color: var(--muted);
   font-size: 0.82rem;
