@@ -38,7 +38,7 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 ## Products
 
 - Anyone can browse: `GET /api/products` returns every item with its colour variants and stock.
-- Only the owner can add items: `POST /api/products` with `{name, price, thumbnailUrl, variants: [{colorName, colorHex, stock}], fileName?, fileBase64?}` — price is in euros and stored as cents, thumbnails are image URLs, each colour variant carries its own stock, and the optional `.stl`/`.3mf` model file (base64, max 10 MB) is stored in `public.product_files`. The shop grid shows members the items; the add-item form only renders for owners.
+- Only the owner can add items: `POST /api/products` with `{name, price, grams, thumbnailUrl, variants: [{colorName, colorHex, stock}], fileName?, fileBase64?}` — price is in euros and stored as cents, `grams` is how much filament one item takes (0 = unknown), thumbnails are image URLs, each colour variant carries its own stock, and the optional `.stl`/`.3mf` model file (base64, max 10 MB) is stored in `public.product_files`. The shop grid shows members the items; the add-item form only renders for owners. Ordering deducts `grams × quantity` from the matching shop filament's tracked kilo stock (blocked when insufficient; untracked/empty stock never blocks), and cancelling an order refunds it.
 - Members preview the model in 3D on `preview.html?product=<id>` (login required; the file is streamed from `GET /api/products/:id/file`). The viewer + Bambu Lab filament catalogue are reused from the `bambu-filament-preview` project (`filaments.js`, Three.js STL/3MF loaders) — pick a filament line/colour and the model re-renders in that finish.
 
 ## Roles
@@ -59,6 +59,6 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 
 ## Shop-wide filaments
 
-The owner picks a set of Bambu Lab filaments in the account panel (“Shop filaments”, toggle swatches per line, Save). It is validated server-side against `filaments.js` and stored with hex + finish snapshotted. `GET /api/shop-filaments` is public, `PUT /api/shop-filaments` is owner-only. When the list is non-empty, the 3D preview of **every** product offers only those filaments; when empty, previews fall back to the full catalogue picker.
+The owner picks a set of Bambu Lab filaments in the account panel (“Shop filaments”, toggle swatches per line, set a kilo stock per selected filament, Save). It is validated server-side against `filaments.js` and stored with hex + finish snapshotted. `GET /api/shop-filaments` is public, `PUT /api/shop-filaments` is owner-only. When the list is non-empty, the 3D preview of **every** product offers only those filaments; when empty, previews fall back to the full catalogue picker. Per-filament `stock_kg` (empty = untracked) is what orders deduct grams from — see Products above.
 
 The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, orders under `/api/orders`, and shop filaments under `/api/shop-filaments`, sending mail via the Resend API.

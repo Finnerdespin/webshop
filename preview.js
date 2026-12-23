@@ -112,7 +112,7 @@ function renderShopSwatches(entries) {
     btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
     const tip = document.createElement("span");
     tip.className = "tip";
-    tip.textContent = `${f.line_name} · ${f.name} · ${f.hex}`;
+    tip.textContent = `${f.line_name} · ${f.name} · ${f.hex}` + (typeof f.stock_kg === "number" ? ` · ${f.stock_kg} kg in stock` : "");
     btn.append(tip);
     btn.addEventListener("click", () => {
       selected = { name: f.name, hex: f.hex, finish: f.finish, lineName: f.line_name };

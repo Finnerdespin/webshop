@@ -37,6 +37,9 @@
         <input id="productName" type="text" maxlength="120" required placeholder="e.g. Ceramic mug" />
         <label for="productPrice">Price (€)</label>
         <input id="productPrice" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="12.95" />
+        <label for="productGrams">Grams per item</label>
+        <input id="productGrams" type="number" min="0" step="1" inputmode="numeric" placeholder="85" />
+        <p class="muted small">How much filament one item takes. Ordering deducts this (× quantity) from the matching shop filament's kilo stock.</p>
         <label for="productThumbnail">Thumbnail URL</label>
         <input id="productThumbnail" type="url" placeholder="https://example.com/mug.jpg" />
         <label for="productFile">Model file (.stl / .3mf, optional)</label>
@@ -131,6 +134,7 @@
         <label class="field-label" for="shopLineSelect">Filament line</label>
         <select id="shopLineSelect"></select>
         <div class="swatches" id="shopSwatches"></div>
+        <div id="shopStockList"></div>
         <p class="muted small" id="shopFilamentCount"></p>
         <button class="ghost-btn" type="button" id="saveShopFilamentsBtn">Save shop filaments</button>
         <p class="auth-msg" id="shopFilamentsMsg" role="status" aria-live="polite"></p>

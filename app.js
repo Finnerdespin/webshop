@@ -30,7 +30,7 @@ const els = {
   roleBadge: $("roleBadge"), ownerPanel: $("ownerPanel"),
   usersList: $("usersList"), usersMsg: $("usersMsg"),
   ownerAddProduct: $("ownerAddProduct"), addProductForm: $("addProductForm"),
-  productName: $("productName"), productPrice: $("productPrice"),
+  productName: $("productName"), productPrice: $("productPrice"), productGrams: $("productGrams"),
   productThumbnail: $("productThumbnail"), variantRows: $("variantRows"),
   addVariantBtn: $("addVariantBtn"), addProductBtn: $("addProductBtn"),
   shopMsg: $("shopMsg"), shopEmpty: $("shopEmpty"), productGrid: $("productGrid"),
@@ -39,6 +39,7 @@ const els = {
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"),
   shopLineSelect: $("shopLineSelect"), shopSwatches: $("shopSwatches"),
+  shopStockList: $("shopStockList"),
   shopFilamentCount: $("shopFilamentCount"),
   saveShopFilamentsBtn: $("saveShopFilamentsBtn"), shopFilamentsMsg: $("shopFilamentsMsg"),
 };
@@ -253,6 +254,13 @@ function renderProducts(products) {
     stock.textContent = totalStock === 0 ? "Out of stock" : `In stock (${totalStock})`;
 
     body.append(name, price, swatches, stock);
+
+    if (p.grams > 0) {
+      const grams = document.createElement("p");
+      grams.className = "product-stock";
+      grams.textContent = `${p.grams} g per item`;
+      body.append(grams);
+    }
 
     if (p.has_file) {
       const preview = document.createElement("a");
@@ -534,6 +542,7 @@ els.addProductForm.addEventListener("submit", async (e) => {
   const payload = {
     name: els.productName.value.trim(),
     price: els.productPrice.value,
+    grams: els.productGrams.value === "" ? 0 : Number(els.productGrams.value),
     thumbnailUrl: els.productThumbnail.value.trim(),
     variants: readVariantRows(),
   };
@@ -775,7 +784,7 @@ function renderShopSwatches() {
     btn.append(tip);
     btn.addEventListener("click", () => {
       if (selectedShopFilaments.has(key)) selectedShopFilaments.delete(key);
-      else selectedShopFilaments.set(key, { lineId: line.id, colorName: name });
+      else selectedShopFilaments.set(key, { lineId: line.id, colorName: name, stockKg: null });
       renderShopSwatches();
     });
     els.shopSwatches.append(btn);
@@ -784,6 +793,37 @@ function renderShopSwatches() {
   els.shopFilamentCount.textContent = n
     ? `${n} selected — these apply to every product preview.`
     : "None selected — previews offer the full Bambu Lab catalogue.";
+  renderShopStockList();
+}
+
+function renderShopStockList() {
+  els.shopStockList.replaceChildren();
+  for (const [key, entry] of selectedShopFilaments) {
+    const line = FILAMENT_LINES.find((l) => l.id === entry.lineId);
+    const row = document.createElement("div");
+    row.className = "shop-stock-row";
+
+    const label = document.createElement("span");
+    label.className = "user-label";
+    label.textContent = `${line?.name || entry.lineId} · ${entry.colorName}`;
+
+    const input = document.createElement("input");
+    input.type = "number";
+    input.className = "shop-stock-input";
+    input.min = "0";
+    input.step = "0.001";
+    input.inputMode = "decimal";
+    input.placeholder = "kg (empty = untracked)";
+    input.value = entry.stockKg ?? "";
+    input.setAttribute("aria-label", `Kilograms in stock of ${entry.colorName}`);
+    input.addEventListener("input", () => {
+      const current = selectedShopFilaments.get(key);
+      if (current) current.stockKg = input.value === "" ? null : Number(input.value);
+    });
+
+    row.append(label, input);
+    els.shopStockList.append(row);
+  }
 }
 
 async function loadShopFilaments() {
@@ -794,6 +834,7 @@ async function loadShopFilaments() {
     selectedShopFilaments.set(shopFilamentKey(f.line_id, f.name), {
       lineId: f.line_id,
       colorName: f.name,
+      stockKg: typeof f.stock_kg === "number" ? f.stock_kg : null,
     });
   }
   renderShopSwatches();
@@ -806,13 +847,18 @@ els.saveShopFilamentsBtn.addEventListener("click", async () => {
   setMsg(els.shopFilamentsMsg, "Saving…");
   try {
     const data = await ordersFetch("PUT", "/api/shop-filaments", {
-      filaments: [...selectedShopFilaments.values()],
+      filaments: [...selectedShopFilaments.values()].map((v) => ({
+        lineId: v.lineId,
+        colorName: v.colorName,
+        stock_kg: v.stockKg ?? null,
+      })),
     });
     selectedShopFilaments = new Map();
     for (const f of data.filaments || []) {
       selectedShopFilaments.set(shopFilamentKey(f.line_id, f.name), {
         lineId: f.line_id,
         colorName: f.name,
+        stockKg: typeof f.stock_kg === "number" ? f.stock_kg : null,
       });
     }
     renderShopSwatches();

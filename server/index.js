@@ -417,6 +417,7 @@ function publicProduct(row, variants) {
     name: row.name,
     price_cents: row.price_cents,
     price: row.price_cents / 100,
+    grams: row.grams ?? 0,
     thumbnail_url: row.thumbnail_url ?? null,
     has_file: !!row.has_file,
     file_name: row.file_name ?? null,
@@ -469,6 +470,11 @@ async function handleCreateProduct(req, res) {
     return sendJson(req, res, { error: "Price must be a number (e.g. 12.95)." }, 400);
   }
   const priceCents = Math.round(priceValue * 100);
+
+  const grams = Number(body.grams ?? 0);
+  if (!Number.isInteger(grams) || grams < 0) {
+    return sendJson(req, res, { error: "Grams per item must be a whole number (0 = unknown)." }, 400);
+  }
 
   let thumbnailUrl = String(body.thumbnailUrl ?? "").trim();
   if (thumbnailUrl) {
@@ -532,8 +538,8 @@ async function handleCreateProduct(req, res) {
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      "insert into public.products (name, price_cents, thumbnail_url) values ($1,$2,$3) returning *",
-      [name, priceCents, thumbnailUrl],
+      "insert into public.products (name, price_cents, thumbnail_url, grams) values ($1,$2,$3,$4) returning *",
+      [name, priceCents, thumbnailUrl, grams],
     );
     const product = rows[0];
     const inserted = [];
@@ -584,6 +590,7 @@ function publicOrder(row) {
     unit_price_cents: row.unit_price_cents,
     quantity: row.quantity,
     total_cents: row.total_cents,
+    filament_grams: row.filament_grams ?? 0,
     status: row.status,
     created_at: row.created_at,
   };
@@ -615,7 +622,7 @@ async function handleCreateOrder(req, res) {
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      `select p.name as product_name, p.price_cents, v.id as variant_id, v.color_name, v.color_hex, v.stock
+      `select p.name as product_name, p.price_cents, p.grams, v.id as variant_id, v.color_name, v.color_hex, v.stock
        from public.product_variants v join public.products p on p.id = v.product_id
        where v.id = $1 and v.product_id = $2 for update of v`,
       [variantId, productId],
@@ -630,12 +637,48 @@ async function handleCreateOrder(req, res) {
       return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
     }
     await client.query("update public.product_variants set stock = stock - $1 where id = $2", [quantity, variantId]);
+
+    // Filament consumption: if the product has grams and a shop filament
+    // with a tracked stock_kg matches the variant colour, deduct it.
+    let filamentLineId = null, filamentName = null, filamentGrams = 0;
+    if ((variant.grams || 0) > 0) {
+      const { rows: srows } = await client.query(
+        "select filaments from public.shop_settings where id = 1 for update",
+      );
+      const filaments = srows[0]?.filaments || [];
+      const idx = filaments.findIndex(
+        (f) => typeof f.stock_kg === "number" &&
+          String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
+      );
+      if (idx >= 0) {
+        filamentGrams = variant.grams * quantity;
+        const neededKg = filamentGrams / 1000;
+        if (filaments[idx].stock_kg < neededKg) {
+          await client.query("ROLLBACK");
+          return sendJson(req, res, {
+            error: `Not enough ${filaments[idx].line_name} ${filaments[idx].name} filament: need ${filamentGrams} g, have ${Math.round(filaments[idx].stock_kg * 1000)} g.`,
+          }, 400);
+        }
+        filaments[idx] = {
+          ...filaments[idx],
+          stock_kg: Math.round((filaments[idx].stock_kg - neededKg) * 1000) / 1000,
+        };
+        await client.query(
+          "update public.shop_settings set filaments = $1::jsonb where id = 1",
+          [JSON.stringify(filaments)],
+        );
+        filamentLineId = filaments[idx].line_id;
+        filamentName = filaments[idx].name;
+      }
+    }
+
     const { rows: orows } = await client.query(
-      `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *`,
+      `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
       [
         user.id, productId, variantId, variant.product_name, variant.color_name, variant.color_hex,
         variant.price_cents, quantity, variant.price_cents * quantity,
+        filamentLineId, filamentName, filamentGrams,
       ],
     );
     await client.query("COMMIT");
@@ -698,6 +741,25 @@ async function handleSetOrderStatus(req, res, orderId) {
         "update public.product_variants set stock = stock + $1 where id = $2",
         [order.quantity, order.variant_id],
       );
+    }
+    if (status === "cancelled" && (order.filament_grams || 0) > 0 && order.filament_line_id) {
+      const { rows: srows } = await client.query(
+        "select filaments from public.shop_settings where id = 1 for update",
+      );
+      const filaments = srows[0]?.filaments || [];
+      const idx = filaments.findIndex(
+        (f) => f.line_id === order.filament_line_id && f.name === order.filament_name && typeof f.stock_kg === "number",
+      );
+      if (idx >= 0) {
+        filaments[idx] = {
+          ...filaments[idx],
+          stock_kg: Math.round((filaments[idx].stock_kg + order.filament_grams / 1000) * 1000) / 1000,
+        };
+        await client.query(
+          "update public.shop_settings set filaments = $1::jsonb where id = 1",
+          [JSON.stringify(filaments)],
+        );
+      }
     }
     const { rows: updated } = await client.query(
       "update public.orders set status = $1 where id = $2 returning *",
@@ -778,7 +840,17 @@ async function handleSetShopFilaments(req, res) {
     const key = `${found.line_id}:${found.name.toLowerCase()}`;
     if (!seen.has(key)) {
       seen.add(key);
-      picked.push(found);
+      let stockKg = entry?.stock_kg ?? entry?.stockKg ?? null;
+      if (stockKg !== null && stockKg !== "") {
+        stockKg = Number(stockKg);
+        if (!Number.isFinite(stockKg) || stockKg < 0) {
+          return sendJson(req, res, { error: `Stock for ${found.name} must be kg (0 or more).` }, 400);
+        }
+        stockKg = Math.round(stockKg * 1000) / 1000;
+      } else {
+        stockKg = null;
+      }
+      picked.push({ ...found, stock_kg: stockKg });
     }
   }
   const { rows } = await pool.query(
