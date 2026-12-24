@@ -332,7 +332,7 @@ function renderProducts(products) {
       const preview = document.createElement("a");
       preview.className = "preview-link";
       preview.href = `preview.html?product=${encodeURIComponent(p.id)}`;
-      preview.textContent = `Preview 3D (${p.file_format?.toUpperCase()})`;
+      preview.textContent = "View in 3D";
       body.append(preview);
     }
 
@@ -342,9 +342,7 @@ function renderProducts(products) {
         else {
           const hint = document.createElement("p");
           hint.className = "product-stock";
-          hint.textContent = shopFilamentEntries.length
-            ? "No orderable filaments right now (opened or closed-can-be-opened needed)."
-            : "No shop filaments configured yet.";
+          hint.textContent = "Temporarily unavailable in colour.";
           body.append(hint);
         }
       } else {
@@ -623,7 +621,7 @@ function twoPartControls(product) {
   const updatePrice = () => {
     const allBasic = selects.every((s) => s.value.startsWith("pla-basic|"));
     const unit = allBasic ? product.price_cents : product.price_other_cents;
-    priceInfo.textContent = `${formatPrice(unit)}${allBasic ? " (PLA Basic)" : " (other filament)"}`;
+    priceInfo.textContent = `${formatPrice(unit)}${allBasic ? " (Basic)" : " (Premium filament)"}`;
   };
   selects.forEach((s) => s.addEventListener("change", updatePrice));
   updatePrice();
@@ -1510,8 +1508,8 @@ function renderHeroFilaments() {
     btn.type = "button";
     btn.className = "hero-swatch";
     btn.style.background = f.hex;
-    btn.title = `${f.line_name} ${f.name} · ${f.hex}`;
-    btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
+    btn.title = `${f.line_name} ${f.name}`;
+    btn.setAttribute("aria-label", `${f.line_name} ${f.name}`);
     btn.addEventListener("click", () => {
       heroSelected[heroPart] = i;
       updateHeroSelection();
@@ -1532,8 +1530,8 @@ function updateHeroSelection() {
   heroActiveSwatch.style.background = active.hex;
   heroActiveName.textContent = twoParts ? `${a.name} + ${b.name}` : a.name;
   heroActiveHex.textContent = twoParts
-    ? `${a.hex} · ${b.hex}`
-    : `${a.line} · ${a.hex}`;
+    ? `${a.line} · ${b.line}`
+    : a.line;
   heroEl.style.setProperty("--hero-glow", `color-mix(in srgb, ${active.hex} 22%, transparent)`);
   heroEl.style.setProperty("--active-hex", active.hex);
   if (heroPrint.ring) heroPrint.ring.material.color.set(active.hex);

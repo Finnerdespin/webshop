@@ -52,7 +52,7 @@ function applyFilament() {
   applyToMaterial(material, selected.hex, selected.finish || selectedLine.finish);
   els.nowSwatch.style.background = selected.hex;
   els.nowName.textContent = `${selected.lineName || selectedLine.name} · ${selected.name}`;
-  els.nowHex.textContent = selected.hex.toUpperCase();
+  els.nowHex.textContent = selected.lineName || selectedLine.name;
 }
 
 function applyPartFilaments() {
@@ -63,7 +63,7 @@ function applyPartFilaments() {
   if (a && b) {
     els.nowSwatch.style.background = a.hex;
     els.nowName.textContent = `Part 1: ${a.line_name} ${a.name} · Part 2: ${b.line_name} ${b.name}`;
-    els.nowHex.textContent = `${a.hex.toUpperCase()} + ${b.hex.toUpperCase()}`;
+    els.nowHex.textContent = `${a.line_name} + ${b.line_name}`;
   }
 }
 
@@ -77,10 +77,10 @@ function renderPartSwatches() {
       btn.style.background = f.hex;
       const cur = selectedParts[partIdx];
       btn.setAttribute("aria-checked", String(!!cur && cur.line_id === f.line_id && cur.name === f.name));
-      btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
+      btn.setAttribute("aria-label", `${f.line_name} ${f.name}`);
       const tip = document.createElement("span");
       tip.className = "tip";
-      tip.textContent = `${f.line_name} · ${f.name} · ${f.hex}`;
+      tip.textContent = `${f.line_name} · ${f.name}`;
       btn.append(tip);
       btn.addEventListener("click", () => {
         selectedParts[partIdx] = f;
@@ -103,10 +103,10 @@ function renderSwatches() {
     btn.style.background = hex;
     btn.setAttribute("role", "radio");
     btn.setAttribute("aria-checked", String(selected.name === name && selected.hex.toLowerCase() === hex.toLowerCase()));
-    btn.setAttribute("aria-label", `${selectedLine.name} ${name}, ${hex}`);
+    btn.setAttribute("aria-label", `${selectedLine.name} ${name}`);
     const tip = document.createElement("span");
     tip.className = "tip";
-    tip.textContent = `${name} · ${hex}`;
+    tip.textContent = `${selectedLine.name} · ${name}`;
     btn.append(tip);
     btn.addEventListener("click", () => {
       selected = { name, hex, finish: selectedLine.finish, lineName: selectedLine.name };
@@ -145,10 +145,10 @@ function renderShopSwatches(entries) {
     btn.style.background = f.hex;
     const isSel = selected.lineName === f.line_name && selected.name === f.name;
     btn.setAttribute("aria-checked", String(isSel));
-    btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
+    btn.setAttribute("aria-label", `${f.line_name} ${f.name}`);
     const tip = document.createElement("span");
     tip.className = "tip";
-    tip.textContent = `${f.line_name} · ${f.name} · ${f.hex}` + (typeof f.stock_kg === "number" ? ` · ${f.stock_kg} kg in stock` : "");
+    tip.textContent = `${f.line_name} · ${f.name}`;
     btn.append(tip);
     btn.addEventListener("click", () => {
       selected = { name: f.name, hex: f.hex, finish: f.finish, lineName: f.line_name };
@@ -157,7 +157,7 @@ function renderShopSwatches(entries) {
     });
     els.swatches.append(btn);
   }
-  els.swatchCount.textContent = `${entries.length} shop filament${entries.length === 1 ? "" : "s"} — set by the shop owner, applies to every item.`;
+  els.swatchCount.textContent = `${entries.length} colour${entries.length === 1 ? "" : "s"} available`;
 }
 
 async function setupPicker() {
@@ -291,8 +291,8 @@ async function init() {
     if (!product) throw new Error("That item doesn't exist (anymore).");
     els.title.textContent = product.name;
     els.meta.textContent = product.has_file
-      ? `${product.file_name} · ${new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" }).format(product.price_cents / 100)}`
-      : "This item has no model file to preview.";
+      ? `${new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" }).format(product.price_cents / 100)}${product.grams ? ` · ${product.grams} g` : ""}`
+      : "This item can't be previewed in 3D (yet).";
     if (!product.has_file) return;
 
     if (product.two_parts && shopEntriesCache.length) {
@@ -305,7 +305,7 @@ async function init() {
       applyPartFilaments();
       els.meta.textContent += " · two parts — pick a colour per part";
     } else if (product.two_parts) {
-      els.meta.textContent += " · two parts (no shop filaments configured — single-colour preview)";
+      els.meta.textContent += " · two parts";
     }
 
     const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(productId)}/file`);
