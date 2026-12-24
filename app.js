@@ -220,8 +220,8 @@ function renderProducts(products) {
 
     let thumbImg = null;
     let thumbPlaceholderEl = null;
-    if (p.has_file && currentUser) {
-      // Live 3D preview thumbnail (generated below, colours follow the selects).
+    if (p.has_file) {
+      // Live 3D preview thumbnail for everyone (generated below, colours follow the selects).
       thumbImg = document.createElement("img");
       thumbImg.className = "product-thumb thumb-preview";
       thumbImg.alt = p.name;
@@ -348,9 +348,9 @@ async function ensureThumbGl() {
 
 async function getModelTemplate(product) {
   if (modelTemplateCache.has(product.id)) return modelTemplateCache.get(product.id);
-  const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(product.id)}/file`, {
-    headers: { Authorization: `Bearer ${getToken()}` },
-  });
+  const headers = {};
+  if (getToken()) headers.Authorization = `Bearer ${getToken()}`;
+  const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(product.id)}/file`, { headers });
   if (!res.ok) throw new Error("Couldn't load the model file.");
   const buffer = await res.arrayBuffer();
   const object = await model3dLib.loadModelFromBuffer(buffer, product.file_format);
@@ -373,6 +373,12 @@ async function getModelTemplate(product) {
 function colorsForProduct(product, card) {
   if (product.two_parts) {
     const selects = [...card.querySelectorAll(".two-part-controls select.order-variant")];
+    if (selects.length < 2) {
+      // Logged out: no selects — preview with the first shop filaments.
+      const entries = shopFilamentEntries.slice(0, 2);
+      const fill = entries.length ? entries : [{ hex: "#888888", finish: DEFAULT_FINISH }];
+      return [fill[0], fill[1] || fill[0]].map((f) => ({ hex: f.hex, finish: f.finish || DEFAULT_FINISH }));
+    }
     return selects.map((sel) => {
       const [lineId, ...rest] = sel.value.split("|");
       const name = rest.join("|");

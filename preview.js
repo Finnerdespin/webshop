@@ -284,12 +284,6 @@ async function init() {
     els.meta.textContent = "";
     return;
   }
-  const token = localStorage.getItem(TOKEN_KEY) || "";
-  if (!token) {
-    showError("Log in on the shop page first — previews are for members.");
-    els.meta.textContent = "";
-    return;
-  }
   try {
     const listRes = await fetch(`${API_BASE}/api/products`);
     const list = await listRes.json().catch(() => ({}));
@@ -314,9 +308,7 @@ async function init() {
       els.meta.textContent += " · two parts (no shop filaments configured — single-colour preview)";
     }
 
-    const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(productId)}/file`, {
-      headers: { Authorization: `Bearer ${token}` },
-    });
+    const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(productId)}/file`);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || "Couldn't load the model file.");

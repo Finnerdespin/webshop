@@ -932,8 +932,8 @@ async function handleSetOrderStatus(req, res, orderId) {
 }
 
 async function handleGetProductFile(req, res, productId) {
-  const user = await getSessionUser(req);
-  if (!user) return sendJson(req, res, { error: "Log in to preview this item." }, 401);
+  // Public on purpose: previews + card thumbnails work without login.
+  // (Ordering still requires an account; model files act like product photos.)
   if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(productId)) {
     return sendJson(req, res, { error: "Item not found." }, 404);
   }
