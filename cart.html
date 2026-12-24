@@ -1,0 +1,71 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1" />
+<title>Webshop — Cart</title>
+<meta name="description" content="Your shopping cart — review your items and pay with credits." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='10' width='24' height='16' rx='2' fill='%23f5f6f4'/%3E%3Cpath d='M10 10V8a6 6 0 0 1 12 0v2' stroke='%23f5f6f4' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<link rel="stylesheet" href="style.css" />
+</head>
+<body>
+<header class="topbar">
+  <a class="brand" href="index.html" aria-label="Webshop home">
+    <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><rect x="4" y="10" width="24" height="16" rx="2" fill="currentColor"/><path d="M10 10V8a6 6 0 0 1 12 0v2" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>
+    Webshop
+  </a>
+  <nav class="topnav" aria-label="Main">
+    <a href="index.html#shop">Shop</a>
+    <a href="cart.html" id="cartNavLink" hidden>Cart (<span id="cartCount">0</span>)</a>
+    <a href="account.html">Account</a>
+    <span id="headerAccount"></span>
+  </nav>
+</header>
+
+<main>
+  <section class="shop" aria-label="Shopping cart">
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">CHECKOUT</p>
+        <h2>Your cart</h2>
+      </div>
+      <p class="muted small">Made to order · pay with credits</p>
+    </div>
+
+    <div class="cart-card" id="cartLoginPrompt" hidden>
+      <h3>Log in to view your cart</h3>
+      <p class="muted small">Your cart is saved to your account.</p>
+      <p><a class="primary-btn" style="display:inline-block;width:auto" href="account.html">Log in / create account</a></p>
+    </div>
+
+    <div class="cart-card" id="cartSection" hidden aria-label="Shopping cart">
+      <div class="cart-head">
+        <div>
+          <p class="eyebrow">SHOPPING CART</p>
+          <h3>Your cart</h3>
+        </div>
+        <p class="muted small">Items are only ordered at checkout — then they are paid with your credits.</p>
+      </div>
+      <div id="cartItems"></div>
+      <p class="muted small empty-state" id="cartEmpty">Your cart is empty.</p>
+      <p class="muted small" id="cartCreditsHint"></p>
+      <div class="cart-foot">
+        <p class="cart-total-row"><span>Total</span><strong id="cartTotal">€ 0,00</strong></p>
+        <div class="cart-actions">
+          <button class="ghost-btn" type="button" id="clearCartBtn">Clear cart</button>
+          <button class="primary-btn cart-checkout-btn" type="button" id="checkoutBtn">Place order</button>
+        </div>
+      </div>
+      <p class="auth-msg" id="cartMsg" role="status" aria-live="polite"></p>
+    </div>
+  </section>
+</main>
+
+<footer class="footer">
+  <p>Webshop · 3D printed just for you</p>
+</footer>
+
+<script src="config.js"></script>
+<script type="module" src="app.js"></script>
+</body>
+</html>

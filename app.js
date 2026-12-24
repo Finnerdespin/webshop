@@ -8,6 +8,7 @@ const AUTH_BASE = `${API_BASE}/api/auth`;
 const TOKEN_KEY = "webshop_session_token";
 
 const $ = (id) => document.getElementById(id);
+const bind = (el, event, fn) => { if (el) el.addEventListener(event, fn); };
 const els = {
   headerAccount: $("headerAccount"),
   authView: $("authView"), accountView: $("accountView"), recoveryView: $("recoveryView"),
@@ -37,6 +38,7 @@ const els = {
   cartSection: $("cartSection"), cartItems: $("cartItems"), cartEmpty: $("cartEmpty"),
   cartTotal: $("cartTotal"), cartMsg: $("cartMsg"), cartCount: $("cartCount"), cartCreditsHint: $("cartCreditsHint"),
   cartNavLink: $("cartNavLink"), checkoutBtn: $("checkoutBtn"), clearCartBtn: $("clearCartBtn"),
+  cartLoginPrompt: $("cartLoginPrompt"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"), printQueueList: $("printQueueList"),
   shopFilamentUrl: $("shopFilamentUrl"), verifyFilamentBtn: $("verifyFilamentBtn"),
@@ -83,14 +85,15 @@ async function api(path, { method = "GET", body, auth = false } = {}) {
 }
 
 function setMsg(el, text, kind = "") {
+  if (!el) return;
   el.textContent = text;
   el.className = `auth-msg ${kind}`;
 }
 
 function showView(view) {
-  els.authView.hidden = view !== "auth";
-  els.accountView.hidden = view !== "account";
-  els.recoveryView.hidden = view !== "recovery";
+  if (els.authView) els.authView.hidden = view !== "auth";
+  if (els.accountView) els.accountView.hidden = view !== "account";
+  if (els.recoveryView) els.recoveryView.hidden = view !== "recovery";
 }
 
 function renderHeader(user) {
@@ -101,8 +104,12 @@ function renderHeader(user) {
     btn.className = "header-btn";
     btn.textContent = "Log in";
     btn.addEventListener("click", () => {
-      $("account").scrollIntoView({ behavior: "smooth", block: "start" });
-      els.loginEmail.focus();
+      if (els.loginEmail) {
+        $("account")?.scrollIntoView({ behavior: "smooth", block: "start" });
+        els.loginEmail.focus();
+      } else {
+        window.location.href = "account.html";
+      }
     });
     els.headerAccount.append(btn);
     return;
@@ -122,19 +129,21 @@ function renderAccount(user) {
   currentUser = user;
   renderHeader(user);
   showView("account");
-  els.accountName.textContent = user.display_name || "Your account";
-  els.accountEmail.textContent = user.email;
-  els.displayName.value = user.display_name || "";
-  els.memberSince.textContent = user.created_at
+  if (els.accountName) els.accountName.textContent = user.display_name || "Your account";
+  if (els.accountEmail) els.accountEmail.textContent = user.email;
+  if (els.displayName) els.displayName.value = user.display_name || "";
+  if (els.memberSince) els.memberSince.textContent = user.created_at
     ? `Member since ${new Date(user.created_at).toLocaleDateString("en-GB", {
         day: "numeric", month: "long", year: "numeric",
       })}`
     : "";
   const isOwner = user.role === "owner";
-  els.roleBadge.textContent = isOwner ? "Owner" : "Member";
-  els.roleBadge.classList.toggle("is-owner", isOwner);
-  els.ownerPanel.hidden = !isOwner;
-  els.ownerAddProduct.hidden = !isOwner;
+  if (els.roleBadge) {
+    els.roleBadge.textContent = isOwner ? "Owner" : "Member";
+    els.roleBadge.classList.toggle("is-owner", isOwner);
+  }
+  if (els.ownerPanel) els.ownerPanel.hidden = !isOwner;
+  if (els.ownerAddProduct) els.ownerAddProduct.hidden = !isOwner;
   loadProducts().catch(() => {});
   loadCart().catch(() => {});
   loadMyOrders().catch(() => {});
@@ -149,6 +158,7 @@ function renderAccount(user) {
 /* ---------------- owner: user roles ---------------- */
 
 async function loadUsers() {
+  if (!els.usersList) return;
   const data = await api("/users", { auth: true });
   els.usersList.replaceChildren();
   for (const u of data.users) {
@@ -247,7 +257,7 @@ function renderSignedOut() {
   currentUser = null;
   renderHeader(null);
   showView("auth");
-  els.ownerAddProduct.hidden = true;
+  if (els.ownerAddProduct) els.ownerAddProduct.hidden = true;
   renderCart({ items: [], item_count: 0, total_cents: 0 });
 }
 
@@ -263,6 +273,7 @@ async function fetchProducts() {
 }
 
 function renderProducts(products) {
+  if (!els.productGrid) return;
   els.productGrid.replaceChildren();
   els.shopEmpty.hidden = products.length > 0;
   for (const p of products) {
@@ -555,8 +566,10 @@ async function loadProducts() {
   try {
     renderProducts(await fetchProducts());
   } catch (err) {
-    els.shopEmpty.hidden = false;
-    els.shopEmpty.textContent = err.message;
+    if (els.shopEmpty) {
+      els.shopEmpty.hidden = false;
+      els.shopEmpty.textContent = err.message;
+    }
   }
 }
 
@@ -733,21 +746,23 @@ function cartItemLabel(item) {
 function renderCart(cart) {
   const items = cart?.items || [];
   const count = cart?.item_count ?? items.reduce((sum, i) => sum + i.quantity, 0);
-  els.cartCount.textContent = String(count);
-  els.cartNavLink.hidden = !currentUser;
-  els.cartSection.hidden = !currentUser;
+  if (els.cartCount) els.cartCount.textContent = String(count);
+  if (els.cartNavLink) els.cartNavLink.hidden = !currentUser;
+  if (els.cartSection) els.cartSection.hidden = !currentUser;
+  if (els.cartLoginPrompt) els.cartLoginPrompt.hidden = !!currentUser;
+  if (!els.cartItems) return;
   els.cartItems.replaceChildren();
   els.cartEmpty.hidden = items.length > 0;
-  els.cartTotal.textContent = formatPrice(cart?.total_cents || 0);
+  if (els.cartTotal) els.cartTotal.textContent = formatPrice(cart?.total_cents || 0);
   const totalCents = cart?.total_cents || 0;
   const enoughCredits = creditsBalance >= totalCents;
-  els.checkoutBtn.disabled = !items.length || items.some((i) => i.unavailable) || !enoughCredits;
+  if (els.checkoutBtn) els.checkoutBtn.disabled = !items.length || items.some((i) => i.unavailable) || !enoughCredits;
   els.cartCreditsHint.textContent = items.length
     ? enoughCredits
       ? `Your credits: ${formatPrice(creditsBalance)}`
       : `Not enough credits: you have ${formatPrice(creditsBalance)}, this cart costs ${formatPrice(totalCents)}. Ask an owner to top you up.`
     : "";
-  els.clearCartBtn.disabled = !items.length;
+  if (els.clearCartBtn) els.clearCartBtn.disabled = !items.length;
 
   for (const item of items) {
     const row = document.createElement("div");
@@ -848,8 +863,8 @@ async function checkoutCart() {
   }
 }
 
-els.checkoutBtn.addEventListener("click", checkoutCart);
-els.clearCartBtn.addEventListener("click", async () => {
+bind(els.checkoutBtn, "click", checkoutCart);
+bind(els.clearCartBtn, "click", async () => {
   setBusy(els.clearCartBtn, true);
   try {
     const data = await ordersFetch("DELETE", "/api/cart");
@@ -907,10 +922,11 @@ function orderRow(order, { withBuyer = false, statusSelect = false } = {}) {
 }
 
 async function loadMyOrders() {
+  if (!els.myOrdersList) return;
   if (!currentUser) return;
   const data = await ordersFetch("GET", "/api/orders");
   creditsBalance = data.credits_cents || 0;
-  els.creditsAmount.textContent = formatPrice(creditsBalance);
+  if (els.creditsAmount) els.creditsAmount.textContent = formatPrice(creditsBalance);
   els.myOrdersList.replaceChildren();
   if (!data.orders.length) {
     const p = document.createElement("p");
@@ -925,6 +941,7 @@ async function loadMyOrders() {
 }
 
 async function loadOwnerOrders() {
+  if (!els.ownerOrdersList) return;
   const data = await ordersFetch("GET", "/api/orders");
   els.ownerOrdersList.replaceChildren();
   if (!data.orders.length) {
@@ -940,6 +957,7 @@ async function loadOwnerOrders() {
 }
 
 async function loadPrintQueue() {
+  if (!els.printQueueList) return;
   const data = await ordersFetch("GET", "/api/orders/print-queue");
   els.printQueueList.replaceChildren();
   if (!data.groups.length) {
@@ -1006,6 +1024,7 @@ async function setOrderStatus(order, select) {
 /* ---------------- shop: add item (owner only) ---------------- */
 
 function addVariantRow({ colorName = "", colorHex = "#888888", stock = 10 } = {}) {
+  if (!els.variantRows) return;
   const row = document.createElement("div");
   row.className = "variant-row";
 
@@ -1057,9 +1076,9 @@ function readVariantRows() {
   }));
 }
 
-els.addVariantBtn.addEventListener("click", () => addVariantRow());
+bind(els.addVariantBtn, "click", () => addVariantRow());
 
-els.productFile.addEventListener("change", () => {
+bind(els.productFile, "change", () => {
   const file = els.productFile.files[0];
   els.productFileInfo.textContent = file
     ? `${file.name} · ${(file.size / 1024).toFixed(0)} KB`
@@ -1075,7 +1094,7 @@ function fileToBase64(file) {
   });
 }
 
-els.addProductForm.addEventListener("submit", async (e) => {
+bind(els.addProductForm, "submit", async (e) => {
   e.preventDefault();
   const payload = {
     name: els.productName.value.trim(),
@@ -1129,6 +1148,7 @@ async function logout() {
 
 /* ---------------- tabs ---------------- */
 function selectTab(signup) {
+  if (!els.tabLogin || !els.tabSignup) return;
   els.tabLogin.classList.toggle("active", !signup);
   els.tabSignup.classList.toggle("active", signup);
   els.tabLogin.setAttribute("aria-selected", String(!signup));
@@ -1137,15 +1157,15 @@ function selectTab(signup) {
   els.signupForm.hidden = !signup;
   setMsg(els.authMsg, "");
 }
-els.tabLogin.addEventListener("click", () => selectTab(false));
-els.tabSignup.addEventListener("click", () => selectTab(true));
+bind(els.tabLogin, "click", () => selectTab(false));
+bind(els.tabSignup, "click", () => selectTab(true));
 
 function setBusy(btn, busy) {
   btn.disabled = busy;
 }
 
 /* ---------------- forms ---------------- */
-els.signupForm.addEventListener("submit", async (e) => {
+bind(els.signupForm, "submit", async (e) => {
   e.preventDefault();
   const email = els.signupEmail.value.trim();
   const password = els.signupPassword.value;
@@ -1168,7 +1188,7 @@ els.signupForm.addEventListener("submit", async (e) => {
   }
 });
 
-els.loginForm.addEventListener("submit", async (e) => {
+bind(els.loginForm, "submit", async (e) => {
   e.preventDefault();
   const email = els.loginEmail.value.trim();
   const password = els.loginPassword.value;
@@ -1189,7 +1209,7 @@ els.loginForm.addEventListener("submit", async (e) => {
   }
 });
 
-els.resendBtn.addEventListener("click", async () => {
+bind(els.resendBtn, "click", async () => {
   const email = els.loginEmail.value.trim();
   if (!email) return setMsg(els.authMsg, "Fill in your email above first.", "error");
   setBusy(els.resendBtn, true);
@@ -1207,7 +1227,7 @@ els.resendBtn.addEventListener("click", async () => {
   }
 });
 
-els.forgotBtn.addEventListener("click", async () => {
+bind(els.forgotBtn, "click", async () => {
   const email = els.loginEmail.value.trim();
   if (!email) return setMsg(els.authMsg, "Type your email above first, then click “Forgot your password?”.", "error");
   setMsg(els.authMsg, "Sending reset email…");
@@ -1222,7 +1242,7 @@ els.forgotBtn.addEventListener("click", async () => {
   }
 });
 
-els.profileForm.addEventListener("submit", async (e) => {
+bind(els.profileForm, "submit", async (e) => {
   e.preventDefault();
   setBusy(els.saveProfileBtn, true);
   setMsg(els.profileMsg, "Saving…");
@@ -1241,7 +1261,7 @@ els.profileForm.addEventListener("submit", async (e) => {
   }
 });
 
-els.changePwForm.addEventListener("submit", async (e) => {
+bind(els.changePwForm, "submit", async (e) => {
   e.preventDefault();
   if (els.newPassword2.value.length < 10) {
     return setMsg(els.changePwMsg, "Use at least 10 characters.", "error");
@@ -1266,9 +1286,9 @@ els.changePwForm.addEventListener("submit", async (e) => {
   }
 });
 
-els.logoutBtn.addEventListener("click", logout);
+bind(els.logoutBtn, "click", logout);
 
-els.recoveryForm.addEventListener("submit", async (e) => {
+bind(els.recoveryForm, "submit", async (e) => {
   e.preventDefault();
   if (els.newPassword.value.length < 10) {
     return setMsg(els.recoveryMsg, "Use at least 10 characters.", "error");
@@ -1318,6 +1338,7 @@ function shopFilamentPayload() {
 }
 
 function renderShopFilamentRows() {
+  if (!els.shopStockList) return;
   els.shopStockList.replaceChildren();
   for (const f of shopEntries) {
     const row = document.createElement("div");
@@ -1377,6 +1398,7 @@ function renderShopFilamentRows() {
 }
 
 async function loadShopFilaments() {
+  if (!els.shopStockList) return;
   const res = await fetch(`${API_BASE}/api/shop-filaments`);
   const data = await res.json().catch(() => ({}));
   shopEntries = data.filaments || [];
@@ -1402,7 +1424,7 @@ async function removeShopFilament(entry) {
   }
 }
 
-els.saveShopFilamentsBtn.addEventListener("click", async () => {
+bind(els.saveShopFilamentsBtn, "click", async () => {
   setBusy(els.saveShopFilamentsBtn, true);
   setMsg(els.shopFilamentsMsg, "Saving…");
   try {
@@ -1441,16 +1463,16 @@ async function verifyFilamentFromUrl() {
   }
 }
 
-els.verifyFilamentBtn.addEventListener("click", verifyFilamentFromUrl);
-els.shopFilamentUrl.addEventListener("keydown", (e) => {
+bind(els.verifyFilamentBtn, "click", verifyFilamentFromUrl);
+bind(els.shopFilamentUrl, "keydown", (e) => {
   if (e.key === "Enter") { e.preventDefault(); verifyFilamentFromUrl(); }
 });
-els.cancelVerifyBtn.addEventListener("click", () => {
+bind(els.cancelVerifyBtn, "click", () => {
   hideVerifyResult();
   els.shopFilamentUrl.value = "";
   setMsg(els.shopFilamentsMsg, "");
 });
-els.confirmAddFilamentBtn.addEventListener("click", async () => {
+bind(els.confirmAddFilamentBtn, "click", async () => {
   if (!pendingVerified) return;
   const f = pendingVerified.filament;
   if (shopEntries.some((x) => x.line_id === f.line_id && x.name === f.name)) {
@@ -1506,6 +1528,7 @@ function heroFinish(index) {
 }
 
 function renderHeroFilaments() {
+  if (!heroSwatches) return;
   heroSwatches.replaceChildren();
   for (let i = 0; i < shopFilamentEntries.length; i++) {
     const f = shopFilamentEntries[i];
@@ -1562,7 +1585,7 @@ for (const btn of heroPartButtons) {
 }
 
 async function initHero(products) {
-  if (heroStarted) return;
+  if (!heroStage || heroStarted) return;
   const featured = products.find((p) => p.has_file);
   if (!featured) return;
   heroStarted = true;
@@ -1775,8 +1798,10 @@ loadShopFilamentEntries()
       initHero(products);
       renderProducts(products);
     } catch (err) {
-      els.shopEmpty.hidden = false;
-      els.shopEmpty.textContent = err.message;
+      if (els.shopEmpty) {
+        els.shopEmpty.hidden = false;
+        els.shopEmpty.textContent = err.message;
+      }
     }
   });
 (function init() {
@@ -1787,7 +1812,7 @@ loadShopFilamentEntries()
     resetToken = hashMatch[1];
     renderHeader(null);
     showView("recovery");
-    els.newPassword.focus();
+    els.newPassword?.focus();
     window.history.replaceState({}, "", window.location.pathname);
     return;
   }

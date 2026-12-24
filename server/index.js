@@ -382,7 +382,7 @@ async function handleForgot(req, res) {
     await invalidateTokens(user.id, "reset");
     try {
       const token = await makeToken(user.id, "reset", 3600 * 1000, origin);
-      const url = `${origin}/#reset=${token}`;
+      const url = `${origin}/account.html#reset=${token}`;
       await sendMail(
         email,
         "Reset your Webshop password",
@@ -2340,6 +2340,8 @@ const STATIC_FILES = new Map([
   ["/app.js", ["app.js", "text/javascript; charset=utf-8"]],
   ["/config.js", ["config.js", "text/javascript; charset=utf-8"]],
   ["/preview.html", ["preview.html", "text/html; charset=utf-8"]],
+  ["/cart.html", ["cart.html", "text/html; charset=utf-8"]],
+  ["/account.html", ["account.html", "text/html; charset=utf-8"]],
   ["/preview.js", ["preview.js", "text/javascript; charset=utf-8"]],
   ["/filaments.js", ["filaments.js", "text/javascript; charset=utf-8"]],
   ["/model3d.js", ["model3d.js", "text/javascript; charset=utf-8"]],
