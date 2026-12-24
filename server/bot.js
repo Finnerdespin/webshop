@@ -361,6 +361,14 @@ const commands = [
     .setName("demote").setDescription("Make an owner a member (last owner is protected)")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
+    .setName("givecredits").setDescription("Top up a user's credits (euros)")
+    .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true))
+    .addNumberOption((o) => o.setName("amount").setDescription("Euros to add").setRequired(true)),
+  new SlashCommandBuilder()
+    .setName("setcredits").setDescription("Set a user's credits balance (euros)")
+    .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true))
+    .addNumberOption((o) => o.setName("amount").setDescription("New balance in euros").setRequired(true).setMinValue(0)),
+  new SlashCommandBuilder()
     .setName("paid").setDescription("Mark an order as paid (legacy unpaid orders)")
     .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
