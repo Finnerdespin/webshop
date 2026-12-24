@@ -1278,6 +1278,7 @@ const STATIC_FILES = new Map([
   ["/preview.html", ["preview.html", "text/html; charset=utf-8"]],
   ["/preview.js", ["preview.js", "text/javascript; charset=utf-8"]],
   ["/filaments.js", ["filaments.js", "text/javascript; charset=utf-8"]],
+  ["/model3d.js", ["model3d.js", "text/javascript; charset=utf-8"]],
 ]);
 
 function serveStatic(req, res, pathname) {

@@ -218,7 +218,17 @@ function renderProducts(products) {
     const card = document.createElement("article");
     card.className = "product-card";
 
-    if (p.thumbnail_url) {
+    let thumbImg = null;
+    let thumbPlaceholderEl = null;
+    if (p.has_file && currentUser) {
+      // Live 3D preview thumbnail (generated below, colours follow the selects).
+      thumbImg = document.createElement("img");
+      thumbImg.className = "product-thumb thumb-preview";
+      thumbImg.alt = p.name;
+      thumbImg.hidden = true;
+      thumbPlaceholderEl = thumbPlaceholder(p.name);
+      card.append(thumbPlaceholderEl, thumbImg);
+    } else if (p.thumbnail_url) {
       const img = document.createElement("img");
       img.className = "product-thumb";
       img.src = p.thumbnail_url;
@@ -300,7 +310,145 @@ function renderProducts(products) {
 
     card.append(body);
     els.productGrid.append(card);
+
+    if (thumbImg) {
+      scheduleThumb(p, card, thumbImg, thumbPlaceholderEl);
+      let thumbTimer = null;
+      card.addEventListener("change", () => {
+        clearTimeout(thumbTimer);
+        thumbTimer = setTimeout(() => scheduleThumb(p, card, thumbImg, null), 250);
+      });
+    }
   }
+}
+
+/* ---- generated 3D thumbnails (one shared renderer, snapshots per product) ---- */
+
+const DEFAULT_FINISH = { roughness: 0.48, metalness: 0, clearcoat: 0.18, transmission: 0 };
+let threeLib = null, model3dLib = null, thumbGl = null;
+let thumbChain = Promise.resolve();
+const modelTemplateCache = new Map();
+
+async function ensureThumbGl() {
+  if (thumbGl) return thumbGl;
+  threeLib = await import("three");
+  model3dLib = await import("./model3d.js");
+  const { RoomEnvironment } = await import("three/addons/environments/RoomEnvironment.js");
+  const renderer = new threeLib.WebGLRenderer({ antialias: true, alpha: true, preserveDrawingBuffer: true });
+  renderer.setSize(480, 360);
+  renderer.shadowMap.enabled = true;
+  renderer.shadowMap.type = threeLib.PCFSoftShadowMap;
+  renderer.toneMapping = threeLib.ACESFilmicToneMapping;
+  renderer.toneMappingExposure = 0.9;
+  renderer.outputColorSpace = threeLib.SRGBColorSpace;
+  const envTex = new threeLib.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+  thumbGl = { renderer, envTex };
+  return thumbGl;
+}
+
+async function getModelTemplate(product) {
+  if (modelTemplateCache.has(product.id)) return modelTemplateCache.get(product.id);
+  const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(product.id)}/file`, {
+    headers: { Authorization: `Bearer ${getToken()}` },
+  });
+  if (!res.ok) throw new Error("Couldn't load the model file.");
+  const buffer = await res.arrayBuffer();
+  const object = await model3dLib.loadModelFromBuffer(buffer, product.file_format);
+  const dummy = model3dLib.makeFilamentMaterial("#888888");
+  model3dLib.prepareModel(object, product.two_parts ? [dummy, dummy.clone()] : [dummy], !!product.two_parts);
+  const geometries = [];
+  object.traverse((child) => { if (child.isMesh) geometries.push(child.geometry); });
+  const bounds = model3dLib.modelBounds(object);
+  const template = {
+    geometries,
+    center: bounds.center,
+    minY: bounds.box.min.y,
+    sizeY: bounds.size.y,
+    radius: bounds.radius,
+  };
+  modelTemplateCache.set(product.id, template);
+  return template;
+}
+
+function colorsForProduct(product, card) {
+  if (product.two_parts) {
+    const selects = [...card.querySelectorAll(".two-part-controls select.order-variant")];
+    return selects.map((sel) => {
+      const [lineId, ...rest] = sel.value.split("|");
+      const name = rest.join("|");
+      const entry = shopFilamentEntries.find((f) => f.line_id === lineId && f.name === name);
+      return entry ? { hex: entry.hex, finish: entry.finish } : { hex: "#888888", finish: DEFAULT_FINISH };
+    });
+  }
+  const sel = card.querySelector(".order-controls select.order-variant");
+  const variant =
+    product.variants.find((v) => v.id === sel?.value) ||
+    product.variants.find((v) => v.stock > 0) ||
+    product.variants[0];
+  if (!variant) return [{ hex: "#888888", finish: DEFAULT_FINISH }];
+  const entry = shopFilamentEntries.find(
+    (f) => f.name.toLowerCase() === String(variant.color_name).toLowerCase(),
+  );
+  return [{ hex: variant.color_hex, finish: entry ? entry.finish : DEFAULT_FINISH }];
+}
+
+async function renderThumb(product, card, img, placeholderEl) {
+  const { renderer, envTex } = await ensureThumbGl();
+  const THREE3 = threeLib;
+  const template = await getModelTemplate(product);
+  const colors = colorsForProduct(product, card);
+
+  const scene = new THREE3.Scene();
+  scene.environment = envTex;
+  const group = new THREE3.Group();
+  for (const geometry of template.geometries) {
+    const mats = colors.map((c) => {
+      const m = model3dLib.makeFilamentMaterial(c.hex);
+      model3dLib.applyFinish(m, c.hex, c.finish || DEFAULT_FINISH);
+      return m;
+    });
+    const mesh = new THREE3.Mesh(geometry, product.two_parts && mats.length === 2 ? mats : mats[0]);
+    mesh.position.set(-template.center.x, -template.minY, -template.center.z);
+    mesh.castShadow = true;
+    mesh.receiveShadow = true;
+    group.add(mesh);
+  }
+  scene.add(group);
+
+  const key = new THREE3.DirectionalLight(0xffffff, 1.35);
+  key.position.set(template.radius * 1.4, template.radius * 2.4, template.radius * 1.5);
+  key.castShadow = true;
+  key.shadow.mapSize.set(1024, 1024);
+  const sc = key.shadow.camera;
+  const s = template.radius * 1.7;
+  sc.left = -s; sc.right = s; sc.top = s; sc.bottom = -s; sc.near = 1; sc.far = template.radius * 10;
+  key.target.position.set(0, template.sizeY / 2, 0);
+  scene.add(key, key.target);
+  scene.add(new THREE3.AmbientLight(0xffffff, 0.25));
+
+  const ground = new THREE3.Mesh(
+    new THREE3.PlaneGeometry(template.radius * 12, template.radius * 12),
+    new THREE3.ShadowMaterial({ opacity: 0.25 }),
+  );
+  ground.rotation.x = -Math.PI / 2;
+  ground.receiveShadow = true;
+  scene.add(ground);
+
+  const camera = new THREE3.PerspectiveCamera(38, 480 / 360, Math.max(template.radius / 100, 0.05), template.radius * 120);
+  const dir = new THREE3.Vector3(1, 0.62, 1.3).normalize();
+  camera.position.copy(dir.multiplyScalar(template.radius * 3.1));
+  camera.lookAt(0, template.sizeY / 2, 0);
+
+  renderer.render(scene, camera);
+  img.src = renderer.domElement.toDataURL("image/png");
+  img.hidden = false;
+  if (placeholderEl) placeholderEl.hidden = true;
+}
+
+function scheduleThumb(product, card, img, placeholderEl) {
+  thumbChain = thumbChain
+    .then(() => renderThumb(product, card, img, placeholderEl))
+    .catch((e) => console.warn("thumbnail render failed", e));
 }
 
 function thumbPlaceholder(name) {

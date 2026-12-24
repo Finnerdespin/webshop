@@ -5,10 +5,14 @@
 
 import * as THREE from "three";
 import { OrbitControls } from "three/addons/controls/OrbitControls.js";
-import { STLLoader } from "three/addons/loaders/STLLoader.js";
-import { ThreeMFLoader } from "three/addons/loaders/3MFLoader.js";
 import { RoomEnvironment } from "three/addons/environments/RoomEnvironment.js";
 import { FILAMENT_LINES } from "./filaments.js";
+import {
+  applyFinish,
+  loadModelFromBuffer,
+  makeFilamentMaterial,
+  prepareModel,
+} from "./model3d.js";
 
 const $ = (id) => document.getElementById(id);
 const els = {
@@ -34,31 +38,14 @@ function showError(msg) {
 let selectedLine = FILAMENT_LINES[0];
 let selected = { name: "Bambu Green", hex: "#00AE42", finish: FILAMENT_LINES[0].finish, lineName: FILAMENT_LINES[0].name };
 
-function makeFilamentMaterial(hex = selected.hex) {
-  return new THREE.MeshPhysicalMaterial({
-    color: new THREE.Color(hex),
-    roughness: 0.48, metalness: 0, clearcoat: 0.18,
-    envMapIntensity: 0.6, side: THREE.DoubleSide,
-  });
-}
-const material = makeFilamentMaterial();
+const material = makeFilamentMaterial(selected.hex);
 const partMaterials = [makeFilamentMaterial(), makeFilamentMaterial()];
 let twoPartMode = false;
 let shopEntriesCache = [];
 let selectedParts = [null, null];
 
 function applyToMaterial(mat, hex, finish) {
-  const f = finish || selectedLine.finish;
-  mat.color.set(hex);
-  mat.roughness = f.roughness;
-  mat.metalness = f.metalness;
-  mat.clearcoat = f.clearcoat;
-  mat.clearcoatRoughness = 0.35;
-  mat.transmission = f.transmission;
-  mat.thickness = f.transmission > 0 ? 4 : 0;
-  mat.attenuationColor = new THREE.Color(hex);
-  mat.attenuationDistance = f.transmission > 0 ? 18 : Infinity;
-  mat.needsUpdate = true;
+  applyFinish(mat, hex, finish || selectedLine.finish);
 }
 
 function applyFilament() {
@@ -272,100 +259,8 @@ setSpin(!window.matchMedia("(prefers-reduced-motion: reduce)").matches);
 
 /* ---------------- load the item's model ---------------- */
 
-function hasUsableNormals(geometry) {
-  const n = geometry.attributes.normal;
-  if (!n) return false;
-  for (let i = 0; i < n.array.length; i++) if (n.array[i] !== 0) return true;
-  return false;
-}
-
-function splitTwoComponents(geometry) {
-  let g = geometry.index ? geometry.toNonIndexed() : geometry;
-  const pos = g.attributes.position;
-  const nor = g.attributes.normal;
-  const triCount = Math.floor(pos.count / 3);
-  if (!triCount) return null;
-  const parent = Array.from({ length: triCount }, (_, i) => i);
-  const find = (x) => {
-    while (parent[x] !== x) { parent[x] = parent[parent[x]]; x = parent[x]; }
-    return x;
-  };
-  const seen = new Map();
-  const triVol = new Float64Array(triCount);
-  for (let i = 0; i < triCount; i++) {
-    const pts = [];
-    for (let k = 0; k < 3; k++) {
-      const vi = i * 3 + k;
-      const x = pos.getX(vi), y = pos.getY(vi), z = pos.getZ(vi);
-      pts.push([x, y, z]);
-      const key = `${x.toFixed(2)},${y.toFixed(2)},${z.toFixed(2)}`;
-      if (seen.has(key)) {
-        const a = find(i), b = find(seen.get(key));
-        if (a !== b) parent[a] = b;
-      } else {
-        seen.set(key, i);
-      }
-    }
-    const [a, b, c] = pts;
-    triVol[i] = (a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0])) / 6;
-  }
-  const comps = new Map();
-  for (let i = 0; i < triCount; i++) {
-    const root = find(i);
-    if (!comps.has(root)) comps.set(root, []);
-    comps.get(root).push(i);
-  }
-  if (comps.size !== 2) return null;
-  const ordered = [...comps.values()]
-    .map((idxs) => ({ idxs, vol: Math.abs(idxs.reduce((s, i) => s + triVol[i], 0)) }))
-    .sort((x, y) => y.vol - x.vol);
-  const newPos = new Float32Array(pos.count * 3);
-  const newNor = nor ? new Float32Array(nor.count * 3) : null;
-  let cursor = 0;
-  g.clearGroups();
-  ordered.forEach((comp, matIdx) => {
-    const start = cursor;
-    for (const ti of comp.idxs) {
-      for (let k = 0; k < 3; k++) {
-        const src = (ti * 3 + k) * 3;
-        const dst = cursor * 3;
-        newPos[dst] = pos.array[src];
-        newPos[dst + 1] = pos.array[src + 1];
-        newPos[dst + 2] = pos.array[src + 2];
-        if (newNor) {
-          newNor[dst] = nor.array[src];
-          newNor[dst + 1] = nor.array[src + 1];
-          newNor[dst + 2] = nor.array[src + 2];
-        }
-        cursor++;
-      }
-    }
-    g.addGroup(start, cursor - start, matIdx);
-  });
-  g.setAttribute("position", new THREE.Float32BufferAttribute(newPos, 3));
-  if (newNor) g.setAttribute("normal", new THREE.Float32BufferAttribute(newNor, 3));
-  return g;
-}
-
 function restyle(object) {
-  object.traverse((child) => {
-    if (child.isMesh) {
-      if (!hasUsableNormals(child.geometry)) {
-        let g = child.geometry.index ? child.geometry.toNonIndexed() : child.geometry;
-        g.computeVertexNormals();
-        child.geometry = g;
-      }
-      if (twoPartMode) {
-        const split = splitTwoComponents(child.geometry);
-        child.geometry = split || child.geometry;
-        child.material = split ? partMaterials : partMaterials[0];
-      } else {
-        child.material = material;
-      }
-      child.castShadow = true;
-      child.receiveShadow = true;
-    }
-  });
+  prepareModel(object, twoPartMode ? partMaterials : [material], twoPartMode);
 }
 
 function setModel(object) {
@@ -427,16 +322,7 @@ async function init() {
       throw new Error(data.error || "Couldn't load the model file.");
     }
     const buffer = await res.arrayBuffer();
-    const bytes = new Uint8Array(buffer.slice(0, 2));
-    const isZip = bytes[0] === 0x50 && bytes[1] === 0x4b;
-    let object;
-    if (isZip || product.file_format === "3mf") {
-      object = new ThreeMFLoader().parse(buffer);
-    } else {
-      const geometry = new STLLoader().parse(buffer);
-      if (!geometry.attributes.position?.count) throw new Error("That STL appears to be empty or corrupted.");
-      object = new THREE.Mesh(geometry);
-    }
+    const object = await loadModelFromBuffer(buffer, product.file_format);
     restyle(object);
     setModel(object);
   } catch (err) {
