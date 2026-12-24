@@ -14,3 +14,12 @@ services:
         sync: false
       - key: RESEND_API_KEY
         sync: false
+      # Discord bot (same service). Token is secret; owner IDs are Discord
+      # user IDs (comma-separated). GUILD_ID optional: set it for instant
+      # per-guild slash commands, leave empty for global commands.
+      - key: DISCORD_BOT_TOKEN
+        sync: false
+      - key: OWNER_DISCORD_USER_IDS
+        sync: false
+      - key: DISCORD_GUILD_ID
+        sync: false

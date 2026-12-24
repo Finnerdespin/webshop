@@ -19,6 +19,7 @@ import crypto from "node:crypto";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { FILAMENT_LINES } from "../filaments.js";
+import { startDiscordBot } from "./bot.js";
 
 const { Pool } = pg;
 
@@ -1356,6 +1357,10 @@ const server = http.createServer(async (req, res) => {
   res.end("Not found");
 });
 
-server.listen(PORT, "0.0.0.0", () => {
+server.listen(PORT, "0.0.0.0", async () => {
   console.log(`Webshop listening on port ${PORT} (DATABASE_URL ${pool ? "set" : "MISSING"}, RESEND_API_KEY ${RESEND_API_KEY ? "set" : "MISSING"})`);
+  if (pool) {
+    // Same instance: the Discord bot shares this process (and DB pool).
+    startDiscordBot(pool).catch((e) => console.error("Discord bot failed to start:", e));
+  }
 });

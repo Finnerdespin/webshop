@@ -24,6 +24,9 @@ Set these under **Render → your service → Environment**. `PORT` is provided 
 | --- | --- |
 | `DATABASE_URL` | Supabase session-pooler connection string: `postgresql://postgres.tgyvkchyzyxfcmbggdmy:<database-password>@aws-1-eu-west-1.pooler.supabase.com:5432/postgres` |
 | `RESEND_API_KEY` | Your Resend API key (server-only — never put it in frontend code or commit it) |
+| `DISCORD_BOT_TOKEN` | Discord bot token (optional — bot stays disabled without it) |
+| `OWNER_DISCORD_USER_IDS` | Comma-separated Discord user IDs of the shop owners (the only users the bot obeys) |
+| `DISCORD_GUILD_ID` | Optional: register slash commands in one guild instantly instead of globally |
 | `NODE_ENV` | `production` (optional; already in `render.yaml`) |
 
 ## Supabase
@@ -65,3 +68,7 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 The owner can only add shop filaments with a Bambu Lab PLA product URL (with exact variant `?id=…`), verified twice: the server fetches the live store page and checks the variant exists on it (`POST /api/shop-filaments/resolve`, owner-only), and the resolved colour must match the official catalogue in `filaments.js` (hex + finish snapshotted server-side). The owner then confirms the verified result in the UI before it is saved via `PUT /api/shop-filaments` (which re-validates against the catalogue). Manual catalogue picking was removed. `GET /api/shop-filaments` is public. When the list is non-empty, the 3D preview of **every** product offers only those filaments; when empty, previews fall back to the full catalogue picker. Per-filament `stock_kg` (empty = untracked) is what orders deduct grams from — see Products above.
 
 The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, orders under `/api/orders`, and shop filaments under `/api/shop-filaments`, sending mail via the Resend API.
+
+## Discord bot (owners only, same Render service)
+
+`server/bot.js` starts inside the webshop server process when `DISCORD_BOT_TOKEN` is set — no separate service. Slash commands (all replies ephemeral, all gated to `OWNER_DISCORD_USER_IDS`): `/ping`, `/printqueue` (same grouping as the web panel), `/debt`, `/stock`, `/products`, `/orders` (pick an order, then change status pending/paid/cancelled — cancelling restocks/refunds exactly like the web), `/help`. Setup: create a Discord application + bot at discord.com/developers/applications, invite it with the `bot` + `applications.commands` scopes, then set the env vars above and enable Developer Mode in Discord to copy your user ID(s) into `OWNER_DISCORD_USER_IDS`. Set `DISCORD_GUILD_ID` for instant command registration in one server, or leave it empty for global commands (can take up to an hour to appear).

@@ -11,6 +11,7 @@
     "node": ">=20"
   },
   "dependencies": {
+    "discord.js": "^14.29.0",
     "pg": "^8.13.1"
   }
 }
