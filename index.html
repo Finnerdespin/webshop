@@ -3,9 +3,9 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>Webshop — account</title>
-<meta name="description" content="A simple webshop. Accounts work today; the catalogue is next." />
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='10' width='24' height='16' rx='2' fill='%2317191c'/%3E%3Cpath d='M10 10V8a6 6 0 0 1 12 0v2' stroke='%2317191c' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
+<title>Webshop — 3D printed items</title>
+<meta name="description" content="3D-printed items you can preview in real Bambu Lab filament colours before ordering." />
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect x='4' y='10' width='24' height='16' rx='2' fill='%23f5f6f4'/%3E%3Cpath d='M10 10V8a6 6 0 0 1 12 0v2' stroke='%23f5f6f4' stroke-width='2.5' fill='none'/%3E%3C/svg%3E" />
 <link rel="stylesheet" href="style.css" />
 <script type="importmap">
 {
@@ -18,59 +18,58 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="#" aria-label="Webshop home">
+  <a class="brand" href="index.html" aria-label="Webshop home">
     <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><rect x="4" y="10" width="24" height="16" rx="2" fill="currentColor"/><path d="M10 10V8a6 6 0 0 1 12 0v2" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>
     Webshop
   </a>
   <nav class="topnav" aria-label="Main">
     <a href="#shop">Shop</a>
+    <a href="#account">Account</a>
     <span id="headerAccount"></span>
   </nav>
 </header>
 
+<section class="hero" aria-label="Featured 3D preview">
+  <div class="hero-stage" id="heroStage" aria-hidden="true"></div>
+  <div class="hero-vignette" aria-hidden="true"></div>
+  <div class="hero-content">
+    <p class="eyebrow"><span class="eyebrow-dot"></span>3D PRINTED · BAMBU LAB FILAMENTS</p>
+    <h1>Pick the colour.<br />See it in 3D.</h1>
+    <p class="hero-sub">Every item is printed to order. Rotate the model, choose your filament, and order on account.</p>
+    <div class="hero-actions">
+      <a class="primary-btn hero-cta" href="#shop">Browse items</a>
+      <a class="ghost-btn hero-secondary" href="preview.html" id="heroPreviewLink" hidden>Open full 3D viewer</a>
+    </div>
+  </div>
+  <div class="hero-footer">
+    <div class="hero-filaments" id="heroSwatches" aria-hidden="true"></div>
+    <p class="hero-hint" id="heroFilamentCount">Drag to rotate · scroll to zoom</p>
+  </div>
+</section>
+
 <main>
-  <section class="hero">
-    <h1>Accounts work.<br />Items are live.</h1>
-    <p>Create an account or log in below. The owner can add items with colour variants; checkout is next.</p>
-  </section>
-
   <section class="shop" id="shop" aria-label="Shop">
-    <h2>Shop</h2>
-
-    <div id="ownerAddProduct" hidden>
-      <h3>Add item</h3>
-      <p class="muted small">Owner only. Thumbnail is an image URL; each colour variant has its own stock.</p>
-      <form id="addProductForm">
-        <label for="productName">Name</label>
-        <input id="productName" type="text" maxlength="120" required placeholder="e.g. Ceramic mug" />
-        <label for="productPrice">Price (€)</label>
-        <input id="productPrice" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="12.95" />
-        <label for="productGrams">Grams per item</label>
-        <input id="productGrams" type="number" min="0" step="1" inputmode="numeric" placeholder="85" />
-        <p class="muted small">How much filament one item takes. Ordering deducts this (× quantity) from the matching shop filament's kilo stock.</p>
-        <label for="productThumbnail">Thumbnail URL</label>
-        <input id="productThumbnail" type="url" placeholder="https://example.com/mug.jpg" />
-        <label for="productFile">Model file (.stl / .3mf, optional)</label>
-        <input id="productFile" type="file" accept=".stl,.3mf" />
-        <p class="muted small" id="productFileInfo">No file chosen — members can't preview this item in 3D.</p>
-
-        <label>Colour variants</label>
-        <div id="variantRows"></div>
-        <button class="ghost-btn" type="button" id="addVariantBtn">+ Colour variant</button>
-
-        <button class="primary-btn" type="submit" id="addProductBtn">Add item</button>
-      </form>
-      <p class="auth-msg" id="shopMsg" role="status" aria-live="polite"></p>
+    <div class="section-head">
+      <div>
+        <p class="eyebrow">CATALOGUE</p>
+        <h2>The collection</h2>
+      </div>
+      <p class="muted small" id="shopMeta">Live 3D previews · order on account</p>
     </div>
 
-    <p class="muted" id="shopEmpty">Nothing for sale yet.</p>
+    <p class="muted empty-state" id="shopEmpty">Nothing for sale yet.</p>
     <div class="product-grid" id="productGrid"></div>
-    <p class="auth-msg" id="orderMsg" role="status" aria-live="polite"></p>
+    <p class="auth-msg toast" id="orderMsg" role="status" aria-live="polite"></p>
   </section>
 
   <section class="account-card" id="account" aria-label="Account">
     <!-- Signed out -->
     <div id="authView">
+      <div class="auth-intro">
+        <p class="eyebrow">YOUR ACCOUNT</p>
+        <h2>Log in to order</h2>
+        <p class="muted small">Orders go on your account balance — no payment at checkout.</p>
+      </div>
       <div class="tabs" role="tablist" aria-label="Sign in or create account">
         <button id="tabLogin" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="loginForm">Log in</button>
         <button id="tabSignup" class="tab" type="button" role="tab" aria-selected="false" aria-controls="signupForm">Create account</button>
@@ -101,78 +100,163 @@
 
     <!-- Signed in -->
     <div id="accountView" hidden>
-      <h2>Your account</h2>
-      <p class="muted" id="accountEmail"></p>
-      <form id="profileForm">
-        <label for="displayName">Display name</label>
-        <input id="displayName" type="text" maxlength="60" placeholder="Not set yet" />
-        <button class="primary-btn" type="submit" id="saveProfileBtn">Save display name</button>
-      </form>
-      <p class="auth-msg" id="profileMsg" role="status" aria-live="polite"></p>
-
-      <form id="changePwForm">
-        <label for="currentPassword">Current password</label>
-        <input id="currentPassword" type="password" autocomplete="current-password" required />
-        <label for="newPassword2">New password</label>
-        <input id="newPassword2" type="password" autocomplete="new-password" minlength="6" required />
-        <button class="ghost-btn" type="submit" id="changePwBtn">Change password</button>
-      </form>
-      <p class="auth-msg" id="changePwMsg" role="status" aria-live="polite"></p>
-
-      <h3 class="account-subhead">Your orders</h3>
-      <p class="debt-line">Outstanding debt: <strong id="debtAmount">€ 0,00</strong></p>
-      <div id="myOrdersList"></div>
-
-      <p class="muted small" id="memberSince"></p>
-      <p class="role-line"><span class="role-badge" id="roleBadge"></span></p>
-
-      <div id="ownerPanel" hidden>
-        <h3>Users</h3>
-        <p class="muted small">Only the owner sees this. Changing a role takes effect immediately.</p>
-        <div id="usersList"></div>
-        <p class="auth-msg" id="usersMsg" role="status" aria-live="polite"></p>
-
-        <h3 class="account-subhead">Print queue</h3>
-        <p class="muted small">Pending + paid orders, grouped per filament colour — this is what you need to print.</p>
-        <div id="printQueueList"></div>
-
-        <h3 class="account-subhead">Orders</h3>
-        <p class="muted small">All orders, newest first. Pending = debt owed; cancelling restocks the item.</p>
-        <div id="ownerOrdersList"></div>
-        <p class="auth-msg" id="ownerOrdersMsg" role="status" aria-live="polite"></p>
-
-        <h3 class="account-subhead">Shop filaments</h3>
-        <p class="muted small">Filaments can only be added with a Bambu Lab store link, verified twice (live product page + official catalogue). They apply to the 3D preview of <strong>all</strong> products. Empty list = full catalogue in previews.</p>
-        <label class="field-label" for="shopFilamentUrl">Bambu Lab PLA product URL</label>
-        <div class="url-row">
-          <input type="url" id="shopFilamentUrl" placeholder="https://eu.store.bambulab.com/en/products/pla-marble?id=…"
-                 autocomplete="off" spellcheck="false" />
-          <button class="ghost-btn" type="button" id="verifyFilamentBtn">Verify</button>
+      <div class="account-top">
+        <div>
+          <p class="eyebrow">YOUR ACCOUNT</p>
+          <h2 id="accountName">Account</h2>
+          <p class="muted" id="accountEmail"></p>
         </div>
-
-        <div class="verify-result" id="verifyResult" hidden>
-          <span class="now-swatch" id="verifySwatch"></span>
-          <div>
-            <p class="now-name" id="verifyText">—</p>
-            <p class="muted small" id="verifyMeta">—</p>
-          </div>
-          <span class="verify-actions">
-            <button class="primary-btn verify-btn" type="button" id="confirmAddFilamentBtn">Confirm add</button>
-            <button class="ghost-btn verify-btn" type="button" id="cancelVerifyBtn">Cancel</button>
-          </span>
+        <div class="account-top-actions">
+          <span class="role-badge" id="roleBadge"></span>
+          <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>
         </div>
-
-        <div id="shopStockList"></div>
-        <p class="muted small" id="shopFilamentCount"></p>
-        <button class="ghost-btn" type="button" id="saveShopFilamentsBtn">Save kilo's</button>
-        <p class="auth-msg" id="shopFilamentsMsg" role="status" aria-live="polite"></p>
       </div>
 
-      <button class="ghost-btn" type="button" id="logoutBtn">Log out</button>
+      <div class="account-grid">
+        <div class="account-settings panel">
+          <h3>Profile</h3>
+          <form id="profileForm">
+            <label for="displayName">Display name</label>
+            <input id="displayName" type="text" maxlength="60" placeholder="Not set yet" />
+            <button class="primary-btn" type="submit" id="saveProfileBtn">Save display name</button>
+          </form>
+          <p class="auth-msg" id="profileMsg" role="status" aria-live="polite"></p>
+
+          <h4 class="account-subhead">Password</h4>
+          <form id="changePwForm">
+            <label for="currentPassword">Current password</label>
+            <input id="currentPassword" type="password" autocomplete="current-password" required />
+            <label for="newPassword2">New password</label>
+            <input id="newPassword2" type="password" autocomplete="new-password" minlength="6" required />
+            <button class="ghost-btn" type="submit" id="changePwBtn">Change password</button>
+          </form>
+          <p class="auth-msg" id="changePwMsg" role="status" aria-live="polite"></p>
+          <p class="muted small" id="memberSince"></p>
+        </div>
+
+        <div class="account-orders panel">
+          <div class="debt-card">
+            <p class="eyebrow">OUTSTANDING BALANCE</p>
+            <p class="debt-amount" id="debtAmount">€ 0,00</p>
+            <p class="muted small">Pending orders are added here. Your owner marks them paid.</p>
+          </div>
+          <h3 class="account-subhead">Your orders</h3>
+          <div id="myOrdersList"></div>
+        </div>
+      </div>
+
+      <div id="ownerPanel" hidden>
+        <div class="admin-head">
+          <div>
+            <p class="eyebrow">OWNER CONSOLE</p>
+            <h2>Shop management</h2>
+          </div>
+        </div>
+        <div class="admin-tabs" role="tablist" aria-label="Owner sections">
+          <button class="admin-tab active" type="button" role="tab" data-admin-tab="queue" aria-selected="true">Print queue</button>
+          <button class="admin-tab" type="button" role="tab" data-admin-tab="orders" aria-selected="false">Orders</button>
+          <button class="admin-tab" type="button" role="tab" data-admin-tab="users" aria-selected="false">Users</button>
+          <button class="admin-tab" type="button" role="tab" data-admin-tab="filaments" aria-selected="false">Filaments</button>
+          <button class="admin-tab" type="button" role="tab" data-admin-tab="add" aria-selected="false">Add item</button>
+        </div>
+
+        <div class="admin-pane" data-admin-pane="queue">
+          <p class="muted small">Pending + paid orders, grouped per filament colour — this is what you need to print.</p>
+          <div id="printQueueList"></div>
+        </div>
+
+        <div class="admin-pane" data-admin-pane="orders" hidden>
+          <p class="muted small">All orders, newest first. Pending = debt owed; cancelling restocks the item.</p>
+          <div id="ownerOrdersList"></div>
+          <p class="auth-msg" id="ownerOrdersMsg" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="admin-pane" data-admin-pane="users" hidden>
+          <p class="muted small">Changing a role takes effect immediately. The last owner cannot be demoted.</p>
+          <div id="usersList"></div>
+          <p class="auth-msg" id="usersMsg" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="admin-pane" data-admin-pane="filaments" hidden>
+          <p class="muted small">Filaments can only be added with a Bambu Lab store link, verified twice (live product page + official catalogue). They apply to the 3D preview of <strong>all</strong> products. Empty list = full catalogue in previews.</p>
+          <label class="field-label" for="shopFilamentUrl">Bambu Lab PLA product URL</label>
+          <div class="url-row">
+            <input type="url" id="shopFilamentUrl" placeholder="https://eu.store.bambulab.com/en/products/pla-marble?id=…"
+                   autocomplete="off" spellcheck="false" />
+            <button class="ghost-btn" type="button" id="verifyFilamentBtn">Verify</button>
+          </div>
+
+          <div class="verify-result" id="verifyResult" hidden>
+            <span class="now-swatch" id="verifySwatch"></span>
+            <div>
+              <p class="now-name" id="verifyText">—</p>
+              <p class="muted small" id="verifyMeta">—</p>
+            </div>
+            <span class="verify-actions">
+              <button class="primary-btn verify-btn" type="button" id="confirmAddFilamentBtn">Confirm add</button>
+              <button class="ghost-btn verify-btn" type="button" id="cancelVerifyBtn">Cancel</button>
+            </span>
+          </div>
+
+          <div id="shopStockList"></div>
+          <p class="muted small" id="shopFilamentCount"></p>
+          <button class="ghost-btn" type="button" id="saveShopFilamentsBtn">Save kilo's</button>
+          <p class="auth-msg" id="shopFilamentsMsg" role="status" aria-live="polite"></p>
+        </div>
+
+        <div class="admin-pane" data-admin-pane="add" hidden>
+          <div id="ownerAddProduct" hidden>
+            <div class="panel-head">
+              <div>
+                <p class="eyebrow">OWNER TOOL</p>
+                <h3>Add item</h3>
+              </div>
+              <p class="muted small">Thumbnail is an image URL; each colour variant has its own stock.</p>
+            </div>
+            <form id="addProductForm">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="productName">Name</label>
+                  <input id="productName" type="text" maxlength="120" required placeholder="e.g. Ceramic mug" />
+                </div>
+                <div class="field">
+                  <label for="productPrice">Price (€)</label>
+                  <input id="productPrice" type="number" min="0" step="0.01" inputmode="decimal" required placeholder="12.95" />
+                </div>
+                <div class="field">
+                  <label for="productGrams">Grams per item</label>
+                  <input id="productGrams" type="number" min="0" step="1" inputmode="numeric" placeholder="85" />
+                </div>
+                <div class="field">
+                  <label for="productThumbnail">Thumbnail URL</label>
+                  <input id="productThumbnail" type="url" placeholder="https://example.com/mug.jpg" />
+                </div>
+              </div>
+              <p class="muted small field-help">How much filament one item takes. Ordering deducts this (× quantity) from the matching shop filament's kilo stock.</p>
+
+              <div class="field">
+                <label for="productFile">Model file (.stl / .3mf, optional)</label>
+                <input id="productFile" type="file" accept=".stl,.3mf" />
+                <p class="muted small" id="productFileInfo">No file chosen — members can't preview this item in 3D.</p>
+              </div>
+
+              <div class="field">
+                <label>Colour variants</label>
+                <div id="variantRows"></div>
+                <button class="ghost-btn" type="button" id="addVariantBtn">+ Colour variant</button>
+              </div>
+
+              <button class="primary-btn" type="submit" id="addProductBtn">Add item</button>
+            </form>
+            <p class="auth-msg" id="shopMsg" role="status" aria-live="polite"></p>
+          </div>
+        </div>
+      </div>
     </div>
 
     <!-- Password recovery (opened from the reset e-mail link) -->
     <div id="recoveryView" hidden>
+      <p class="eyebrow">PASSWORD RECOVERY</p>
       <h2>Set a new password</h2>
       <form id="recoveryForm">
         <label for="newPassword">New password</label>
@@ -185,7 +269,7 @@
 </main>
 
 <footer class="footer">
-  <p>Webshop — accounts in a custom users table (Supabase), mail via Resend.</p>
+  <p>Webshop · 3D printed to order · Bambu Lab filament previews</p>
 </footer>
 
 <script src="config.js"></script>

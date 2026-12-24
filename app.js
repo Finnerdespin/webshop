@@ -18,7 +18,7 @@ const els = {
   loginBtn: $("loginBtn"), signupBtn: $("signupBtn"), forgotBtn: $("forgotBtn"),
   resendBtn: $("resendBtn"),
   authMsg: $("authMsg"),
-  accountEmail: $("accountEmail"), profileForm: $("profileForm"),
+  accountName: $("accountName"), accountEmail: $("accountEmail"), profileForm: $("profileForm"),
   displayName: $("displayName"), saveProfileBtn: $("saveProfileBtn"),
   memberSince: $("memberSince"), profileMsg: $("profileMsg"), logoutBtn: $("logoutBtn"),
   changePwForm: $("changePwForm"), currentPassword: $("currentPassword"),
@@ -118,6 +118,7 @@ function renderAccount(user) {
   currentUser = user;
   renderHeader(user);
   showView("account");
+  els.accountName.textContent = user.display_name || "Your account";
   els.accountEmail.textContent = user.email;
   els.displayName.value = user.display_name || "";
   els.memberSince.textContent = user.created_at
@@ -1216,9 +1217,157 @@ els.confirmAddFilamentBtn.addEventListener("click", async () => {
 });
 renderShopFilamentRows();
 
+/* ---------------- hero 3D stage & owner console tabs ---------------- */
+
+const heroStage = $("heroStage");
+const heroSwatches = $("heroSwatches");
+const heroFilamentCount = $("heroFilamentCount");
+const heroPreviewLink = $("heroPreviewLink");
+let heroStarted = false;
+
+function renderHeroFilaments() {
+  heroSwatches.replaceChildren();
+  for (const f of shopFilamentEntries.slice(0, 14)) {
+    const dot = document.createElement("span");
+    dot.className = "hero-filament-dot";
+    dot.style.background = f.hex;
+    dot.title = `${f.line_name} ${f.name} · ${f.hex}`;
+    heroSwatches.append(dot);
+  }
+  heroFilamentCount.textContent = shopFilamentEntries.length
+    ? `${shopFilamentEntries.length} filament colours · drag to rotate`
+    : "Drag to rotate · scroll to zoom";
+}
+
+async function initHero(products) {
+  if (heroStarted) return;
+  const featured = products.find((p) => p.has_file);
+  if (!featured) return;
+  heroStarted = true;
+  heroPreviewLink.href = `preview.html?product=${encodeURIComponent(featured.id)}`;
+  heroPreviewLink.hidden = false;
+  try {
+    await ensureThumbGl(); // loads threeLib and model3dLib once for thumbnails + hero
+    const THREE = threeLib;
+    const { OrbitControls } = await import("three/addons/controls/OrbitControls.js");
+    const { RoomEnvironment } = await import("three/addons/environments/RoomEnvironment.js");
+    const template = await getModelTemplate(featured);
+
+    const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.shadowMap.enabled = true;
+    renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    renderer.toneMapping = THREE.ACESFilmicToneMapping;
+    renderer.toneMappingExposure = 0.95;
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+    heroStage.append(renderer.domElement);
+
+    const scene = new THREE.Scene();
+    scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
+
+    const finishOf = (f) => ({
+      hex: f?.hex || f?.color_hex || "#9aa7b5",
+      finish: f?.finish || DEFAULT_FINISH,
+    });
+    const colors = featured.two_parts
+      ? [finishOf(shopFilamentEntries[0]), finishOf(shopFilamentEntries[1] || shopFilamentEntries[0])]
+      : [finishOf(shopFilamentEntries[0] || featured.variants.find((v) => v.stock > 0) || featured.variants[0])];
+
+    const group = new THREE.Group();
+    for (const geometry of template.geometries) {
+      const mats = (featured.two_parts && colors.length === 2 ? colors : [colors[0]]).map((c) => {
+        const m = model3dLib.makeFilamentMaterial(c.hex);
+        model3dLib.applyFinish(m, c.hex, c.finish);
+        return m;
+      });
+      const mesh = new THREE.Mesh(geometry, mats.length === 2 ? mats : mats[0]);
+      mesh.position.set(-template.center.x, -template.minY, -template.center.z);
+      mesh.castShadow = true;
+      mesh.receiveShadow = true;
+      group.add(mesh);
+    }
+    scene.add(group);
+
+    const key = new THREE.DirectionalLight(0xffffff, 1.5);
+    key.position.set(template.radius * 1.4, template.radius * 2.4, template.radius * 1.5);
+    key.castShadow = true;
+    key.shadow.mapSize.set(1024, 1024);
+    const sc = key.shadow.camera;
+    const s = template.radius * 1.7;
+    sc.left = -s; sc.right = s; sc.top = s; sc.bottom = -s; sc.near = 1; sc.far = template.radius * 10;
+    key.target.position.set(0, template.sizeY / 2, 0);
+    scene.add(key, key.target, new THREE.AmbientLight(0xffffff, 0.35));
+
+    const ground = new THREE.Mesh(
+      new THREE.PlaneGeometry(template.radius * 12, template.radius * 12),
+      new THREE.ShadowMaterial({ opacity: 0.3 }),
+    );
+    ground.rotation.x = -Math.PI / 2;
+    ground.receiveShadow = true;
+    scene.add(ground);
+
+    const camera = new THREE.PerspectiveCamera(36, 1, Math.max(template.radius / 100, 0.05), template.radius * 120);
+    camera.position.set(template.radius * 2.6, template.radius * 1.9, template.radius * 3.0);
+    const controls = new OrbitControls(camera, renderer.domElement);
+    controls.target.set(0, template.sizeY / 2, 0);
+    controls.enableDamping = true;
+    controls.enablePan = false;
+    controls.autoRotate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    controls.autoRotateSpeed = 0.9;
+    controls.minDistance = template.radius * 2;
+    controls.maxDistance = template.radius * 6;
+    controls.update();
+
+    function resizeHero() {
+      const w = heroStage.clientWidth, h = heroStage.clientHeight;
+      if (!w || !h) return;
+      renderer.setSize(w, h);
+      camera.aspect = w / h;
+      camera.updateProjectionMatrix();
+    }
+    new ResizeObserver(resizeHero).observe(heroStage);
+    resizeHero();
+    (function animateHero() {
+      requestAnimationFrame(animateHero);
+      controls.update();
+      renderer.render(scene, camera);
+    })();
+  } catch (e) {
+    console.warn("hero 3D stage failed", e);
+  }
+}
+
+const adminTabButtons = [...document.querySelectorAll(".admin-tab")];
+const adminPanes = [...document.querySelectorAll(".admin-pane")];
+function selectAdminTab(name) {
+  for (const btn of adminTabButtons) {
+    const active = btn.dataset.adminTab === name;
+    btn.classList.toggle("active", active);
+    btn.setAttribute("aria-selected", String(active));
+  }
+  for (const pane of adminPanes) pane.hidden = pane.dataset.adminPane !== name;
+}
+for (const btn of adminTabButtons) {
+  btn.addEventListener("click", () => selectAdminTab(btn.dataset.adminTab));
+}
+selectAdminTab("queue");
+
 /* ---------------- init ---------------- */
 addVariantRow();
-loadShopFilamentEntries().then(() => loadProducts()).catch(() => loadProducts());
+renderHeroFilaments();
+loadShopFilamentEntries()
+  .catch(() => {})
+  .then(async () => {
+    renderHeroFilaments();
+    try {
+      const products = await fetchProducts();
+      initHero(products);
+      renderProducts(products);
+    } catch (err) {
+      els.shopEmpty.hidden = false;
+      els.shopEmpty.textContent = err.message;
+    }
+  });
 (function init() {
   const params = new URLSearchParams(window.location.search);
   const hashMatch = window.location.hash.match(/#reset=([A-Za-z0-9\-_]+)/);
