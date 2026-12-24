@@ -1016,3 +1016,4 @@ form label:first-of-type { margin-top: 0; }
 }
 
 .credits-input { width: 92px !important; flex: none; padding: 0.38rem 0.55rem; font-size: 0.85rem; }
+.filament-state-select { width: auto; flex: none; padding: 0.42rem 0.55rem; font-size: 0.85rem; }

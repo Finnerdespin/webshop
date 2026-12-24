@@ -337,11 +337,13 @@ function renderProducts(products) {
 
     if (currentUser) {
       if (p.two_parts) {
-        if (shopFilamentEntries.length) body.append(twoPartControls(p));
+        if (shopFilamentEntries.some(isPurchasableFilamentEntry)) body.append(twoPartControls(p));
         else {
           const hint = document.createElement("p");
           hint.className = "product-stock";
-          hint.textContent = "No shop filaments configured yet.";
+          hint.textContent = shopFilamentEntries.length
+            ? "No orderable filaments right now (opened or closed-can-be-opened needed)."
+            : "No shop filaments configured yet.";
           body.append(hint);
         }
       } else {
@@ -567,7 +569,7 @@ function twoPartControls(product) {
     const select = document.createElement("select");
     select.className = "order-variant";
     select.setAttribute("aria-label", `Part ${i + 1} colour for ${product.name}`);
-    shopFilamentEntries.forEach((f, idx) => {
+    shopFilamentEntries.filter(isPurchasableFilamentEntry).forEach((f, idx) => {
       const opt = document.createElement("option");
       opt.value = `${f.line_id}|${f.name}`;
       opt.textContent = `${f.line_name} ${f.name}`;
@@ -1256,11 +1258,22 @@ els.recoveryForm.addEventListener("submit", async (e) => {
 let shopEntries = []; // {line_id, line_name, name, hex, finish, stock_kg}
 let pendingVerified = null;
 
+const FILAMENT_STATE_OPTIONS = [
+  ["opened", "Opened"],
+  ["closed_can_open", "Closed (can be opened)"],
+  ["closed_wont_open", "Closed (won't open)"],
+];
+
+function isPurchasableFilamentEntry(f) {
+  return f.purchasable !== false && f.state !== "closed_wont_open";
+}
+
 function shopFilamentPayload() {
   return shopEntries.map((f) => ({
     lineId: f.line_id,
     colorName: f.name,
     stock_kg: typeof f.stock_kg === "number" ? f.stock_kg : null,
+    state: FILAMENT_STATE_OPTIONS.some(([v]) => v === f.state) ? f.state : "closed_can_open",
   }));
 }
 
@@ -1276,7 +1289,9 @@ function renderShopFilamentRows() {
 
     const label = document.createElement("span");
     label.className = "user-label";
-    label.textContent = `${f.line_name} · ${f.name}`;
+    const stateLabel = FILAMENT_STATE_OPTIONS.find(([v]) => v === f.state)?.[1] || "Closed (can be opened)";
+    label.textContent = `${f.line_name} · ${f.name}${f.state === "closed_wont_open" ? " · not orderable" : ""}`;
+    if (f.state === "closed_wont_open") dot.style.opacity = "0.35";
 
     const input = document.createElement("input");
     input.type = "number";
@@ -1291,13 +1306,28 @@ function renderShopFilamentRows() {
       f.stock_kg = input.value === "" ? null : Number(input.value);
     });
 
+    const stateSelect = document.createElement("select");
+    stateSelect.className = "filament-state-select";
+    stateSelect.setAttribute("aria-label", `Open state of ${f.name}`);
+    for (const [value, text] of FILAMENT_STATE_OPTIONS) {
+      const opt = document.createElement("option");
+      opt.value = value;
+      opt.textContent = text;
+      if (f.state === value || (!f.state && value === "closed_can_open")) opt.selected = true;
+      stateSelect.append(opt);
+    }
+    stateSelect.addEventListener("change", () => {
+      f.state = stateSelect.value;
+      renderShopFilamentRows();
+    });
+
     const removeBtn = document.createElement("button");
     removeBtn.type = "button";
     removeBtn.className = "shop-remove";
     removeBtn.textContent = "Remove";
     removeBtn.addEventListener("click", () => removeShopFilament(f));
 
-    row.append(dot, label, input, removeBtn);
+    row.append(dot, label, stateSelect, input, removeBtn);
     els.shopStockList.append(row);
   }
   const n = shopEntries.length;

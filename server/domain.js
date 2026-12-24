@@ -13,6 +13,21 @@ import { FILAMENT_LINES } from "../filaments.js";
 export const FULFILMENT_STATUSES = ["queued", "printing", "ready", "collected", "cancelled"];
 export const PAYMENT_STATUSES = ["unpaid", "paid", "waived"];
 export const LEGACY_ORDER_STATUSES = ["pending", "paid", "cancelled"];
+export const FILAMENT_STATES = ["opened", "closed_can_open", "closed_wont_open"];
+export const FILAMENT_STATE_LABELS = {
+  opened: "Opened",
+  closed_can_open: "Closed (can be opened)",
+  closed_wont_open: "Closed (won't open)",
+};
+
+export function filamentStateOf(row) {
+  const state = row?.state;
+  return FILAMENT_STATES.includes(state) ? state : "closed_can_open";
+}
+
+export function isPurchasableFilament(row) {
+  return filamentStateOf(row) !== "closed_wont_open";
+}
 
 const FULFILMENT_FLOW = {
   queued: ["queued", "printing", "ready", "collected", "cancelled"],
@@ -99,6 +114,9 @@ export function shopFilamentLegacy(row) {
     stock_grams: row.stock_grams ?? null,
     stock_kg: row.stock_grams == null ? null : row.stock_grams / 1000,
     low_stock_grams: row.low_stock_grams ?? null,
+    state: filamentStateOf(row),
+    state_label: FILAMENT_STATE_LABELS[filamentStateOf(row)],
+    purchasable: isPurchasableFilament(row),
     active: row.active !== false,
     sort_order: row.sort_order ?? 0,
   };
@@ -134,6 +152,9 @@ export async function listShopFilamentsWithFallback(executor) {
     stock_grams: typeof f.stock_kg === "number" ? Math.round(f.stock_kg * 1000) : null,
     stock_kg: typeof f.stock_kg === "number" ? f.stock_kg : null,
     low_stock_grams: null,
+    state: filamentStateOf(f),
+    state_label: FILAMENT_STATE_LABELS[filamentStateOf(f)],
+    purchasable: isPurchasableFilament(f),
     active: true,
     sort_order: i,
   }));
@@ -159,6 +180,7 @@ export async function syncFilamentMirror(client) {
     hex: f.hex,
     finish: f.finish,
     stock_kg: f.stock_kg,
+    state: f.state || "closed_can_open",
   }));
   await client.query(
     `insert into public.shop_settings (id, filaments) values (1, $1::jsonb)
@@ -195,6 +217,11 @@ export async function deductFilamentStock(client, { lineId, name, grams, orderId
   if (!grams) return { filament: null, deducted: 0, movementId: null };
   const row = await getShopFilament(client, lineId, name, { forUpdate: true });
   if (!row) return { filament: null, deducted: 0, movementId: null, missing: true };
+  if (!isPurchasableFilament(row)) {
+    throw domainError(
+      `${row.line_name} ${row.color_name} is closed (won't open) and cannot be used for orders.`,
+    );
+  }
   if (row.stock_grams == null) return { filament: row, deducted: 0, movementId: null, untracked: true };
   if (row.stock_grams < grams) {
     throw domainError(
@@ -266,14 +293,15 @@ export async function upsertShopFilaments(client, picked, actor = {}) {
     seenKeys.add(key);
     const existing = await getShopFilament(client, entry.line_id, entry.name, { forUpdate: true, includeInactive: true });
     if (existing) {
+      const nextState = FILAMENT_STATES.includes(entry.state) ? entry.state : filamentStateOf(existing);
       const { rows } = await client.query(
         `update public.shop_filaments
          set line_name = $1, hex = $2, finish = $3::jsonb, stock_grams = $4,
-             low_stock_grams = coalesce($5, low_stock_grams), active = true, sort_order = $6
+             low_stock_grams = coalesce($5, low_stock_grams), active = true, sort_order = $6, state = $8
          where id = $7 returning *`,
         [
           entry.line_name, entry.hex, JSON.stringify(entry.finish || {}), stockGrams,
-          entry.low_stock_grams ?? null, i, existing.id,
+          entry.low_stock_grams ?? null, i, existing.id, nextState,
         ],
       );
       const delta = (stockGrams || 0) - (existing.stock_grams || 0);
@@ -284,13 +312,14 @@ export async function upsertShopFilaments(client, picked, actor = {}) {
         });
       }
     } else {
+      const nextState = FILAMENT_STATES.includes(entry.state) ? entry.state : "closed_can_open";
       const { rows } = await client.query(
-        `insert into public.shop_filaments (line_id, line_name, color_name, hex, finish, stock_grams, low_stock_grams, active, sort_order)
-         values ($1,$2,$3,$4,$5::jsonb,$6,$7,true,$8) returning *`,
+        `insert into public.shop_filaments (line_id, line_name, color_name, hex, finish, stock_grams, low_stock_grams, active, sort_order, state)
+         values ($1,$2,$3,$4,$5::jsonb,$6,$7,true,$8,$9) returning *`,
         [
           entry.line_id, entry.line_name, String(entry.name).trim(), entry.hex,
           JSON.stringify(entry.finish || {}), stockGrams,
-          entry.low_stock_grams ?? (stockGrams == null ? null : 100), i,
+          entry.low_stock_grams ?? (stockGrams == null ? null : 100), i, nextState,
         ],
       );
       if (stockGrams != null) {
@@ -311,6 +340,31 @@ export async function upsertShopFilaments(client, picked, actor = {}) {
   }
   await syncFilamentMirror(client);
   return listShopFilamentsLegacy(client);
+}
+
+export async function setFilamentState(client, { lineId, name, state, actor = {} }) {
+  if (!FILAMENT_STATES.includes(state)) {
+    throw domainError(`State must be one of: ${FILAMENT_STATES.join(", ")}.`);
+  }
+  const row = await getShopFilament(client, lineId, name, { forUpdate: true, includeInactive: true });
+  if (!row) throw domainError("That filament isn't in the shop list.", 404);
+  const before = filamentStateOf(row);
+  const { rows } = await client.query(
+    "update public.shop_filaments set state = $1 where id = $2 returning *",
+    [state, row.id],
+  );
+  await insertAudit(client, {
+    actorType: actor.type || actor.actorType || "system",
+    actorId: actor.id ?? null,
+    action: "shop_filament.state_changed",
+    entityType: "shop_filament",
+    entityId: row.id,
+    before: { state: before },
+    after: { state },
+    metadata: { lineId, colorName: name },
+  });
+  await syncFilamentMirror(client);
+  return rows[0];
 }
 
 /* ---------------- order transitions ---------------- */

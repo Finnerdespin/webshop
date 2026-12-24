@@ -28,7 +28,9 @@ import {
   domainError,
   fulfilmentOf,
   getShopFilament,
+  isPurchasableFilament,
   insertAudit,
+  FILAMENT_STATES,
   listShopFilamentsWithFallback,
   paymentOf,
   setUserCredits,
@@ -1077,10 +1079,15 @@ async function handleCreateOrder(req, res) {
     let match = null;
     if ((variant.grams || 0) > 0) {
       const shop = await listShopFilamentsWithFallback(client);
-      match = shop.find(
-        (f) => f.stock_grams != null
-          && String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
+      const anyMatch = shop.find(
+        (f) => String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
       ) || null;
+      if (anyMatch && !isPurchasableFilament(anyMatch)) {
+        throw domainError(
+          `${anyMatch.line_name} ${anyMatch.name} is closed (won't open) and cannot be ordered.`,
+        );
+      }
+      match = anyMatch && anyMatch.stock_grams != null ? anyMatch : null;
     }
     const filamentGrams = match ? variant.grams * quantity : 0;
 
@@ -1464,7 +1471,11 @@ async function handleSetShopFilaments(req, res) {
       } else {
         lowStockGrams = null;
       }
-      picked.push({ ...found, stock_kg: stockKg, stock_grams: stockGrams, low_stock_grams: lowStockGrams });
+      const stateRaw = String(entry?.state ?? "").trim();
+      if (stateRaw && !FILAMENT_STATES.includes(stateRaw)) {
+        return sendJson(req, res, { error: `State for ${found.name} must be opened, closed_can_open or closed_wont_open.` }, 400);
+      }
+      picked.push({ ...found, stock_kg: stockKg, stock_grams: stockGrams, low_stock_grams: lowStockGrams, state: stateRaw || undefined });
     }
   }
   const client = await pool.connect();
@@ -1718,6 +1729,7 @@ async function resolveCartShopFilament(client, lineId, colorName) {
     return {
       line_id: entry.line_id, line_name: entry.line_name,
       name: entry.color_name, hex: entry.hex, stock_grams: entry.stock_grams ?? null,
+      state: entry.state || "closed_can_open",
     };
   }
   const shop = await listShopFilamentsWithFallback(client);
@@ -1729,6 +1741,11 @@ async function resolveCartShopFilament(client, lineId, colorName) {
 
 function assertFilamentAvailable(parts, partGrams, quantity) {
   for (let i = 0; i < parts.length; i++) {
+    if (!isPurchasableFilament(parts[i])) {
+      throw domainError(
+        `${parts[i].line_name} ${parts[i].name} is closed (won't open) and cannot be ordered.`,
+      );
+    }
     const need = (partGrams[i] || 0) * quantity;
     if (need > 0 && parts[i].stock_grams != null && parts[i].stock_grams < need) {
       throw domainError(
@@ -2125,10 +2142,15 @@ async function handleCheckoutCart(req, res) {
         let match = null;
         if ((variant.grams || 0) > 0) {
           const shop = await listShopFilamentsWithFallback(client);
-          match = shop.find(
-            (f) => f.stock_grams != null
-              && String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
+          const anyMatch = shop.find(
+            (f) => String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
           ) || null;
+          if (anyMatch && !isPurchasableFilament(anyMatch)) {
+            throw domainError(
+              `${anyMatch.line_name} ${anyMatch.name} is closed (won't open) and cannot be ordered.`,
+            );
+          }
+          match = anyMatch && anyMatch.stock_grams != null ? anyMatch : null;
         }
         const filamentGrams = match ? variant.grams * quantity : 0;
         const { rows: orows } = await client.query(

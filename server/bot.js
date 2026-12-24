@@ -22,6 +22,7 @@ import {
 } from "discord.js";
 import {
   buildPrintQueue as buildPrintQueueDomain,
+  setFilamentState as setFilamentStateDomain,
   setUserCredits as setUserCreditsDomain,
   fulfilmentOf,
   listShopFilamentsWithFallback,
@@ -402,6 +403,16 @@ const commands = [
     .addStringOption((o) => o.setName("color").setDescription("Variant colour name").setAutocomplete(true).setRequired(true))
     .addIntegerOption((o) => o.setName("stock").setDescription("New stock amount").setRequired(true).setMinValue(0)),
   new SlashCommandBuilder()
+    .setName("filamentstate")
+    .setDescription("Mark a shop filament opened / closed (can be opened) / closed (won't open)")
+    .addStringOption((o) => o.setName("filament").setDescription("Shop filament").setAutocomplete(true).setRequired(true))
+    .addStringOption((o) => o.setName("state").setDescription("New state").setRequired(true)
+      .addChoices(
+        { name: "Opened", value: "opened" },
+        { name: "Closed (can be opened)", value: "closed_can_open" },
+        { name: "Closed (won't open)", value: "closed_wont_open" },
+      )),
+  new SlashCommandBuilder()
     .setName("setfilamentstock")
     .setDescription("Set how many kilos of a shop filament you have")
     .addStringOption((o) => o.setName("filament").setDescription("Shop filament").setAutocomplete(true).setRequired(true))
@@ -594,7 +605,7 @@ async function handleStock(interaction, pool) {
     for (const f of filaments) {
       embed.addFields({
         name: `${f.line_name} ${f.name}`,
-        value: typeof f.stock_kg === "number" ? `${f.stock_kg} kg (${Math.round(f.stock_kg * 1000)} g)` : "untracked",
+        value: `${typeof f.stock_kg === "number" ? `${f.stock_kg} kg (${Math.round(f.stock_kg * 1000)} g)` : "untracked"} · ${f.state_label || f.state || "Closed (can be opened)"}${f.purchasable === false ? " · NOT orderable" : ""}`,
         inline: true,
       });
     }
@@ -795,6 +806,35 @@ async function handleSetFilamentStock(interaction, pool) {
   });
 }
 
+export async function setFilamentStateDb(pool, lineId, colorName, state, actor = {}) {
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const updated = await setFilamentStateDomain(client, { lineId, name: colorName, state, actor });
+    await client.query("COMMIT");
+    return updated;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function handleFilamentState(interaction, pool) {
+  const raw = interaction.options.getString("filament", true);
+  const [lineId, ...rest] = raw.split("|");
+  const colorName = rest.join("|");
+  const state = interaction.options.getString("state", true);
+  return replyResult(interaction, async () => {
+    const f = await setFilamentStateDb(pool, lineId, colorName, state, {
+      type: "discord", id: interaction.user?.id,
+    });
+    const labels = { opened: "Opened", closed_can_open: "Closed (can be opened)", closed_wont_open: "Closed (won't open)" };
+    return `**${f.line_name} ${f.color_name}** is now **${labels[f.state] || f.state}**${f.state === "closed_wont_open" ? " — no longer orderable." : "."}`;
+  });
+}
+
 async function handleAddProduct(interaction, pool) {
   return replyResult(interaction, async () => {
     const attachment = interaction.options.getAttachment("model");
@@ -962,6 +1002,7 @@ export async function startDiscordBot(pool) {
           case "setprice": return handleSetPrice(interaction, pool);
           case "setstock": return handleSetStock(interaction, pool);
           case "setfilamentstock": return handleSetFilamentStock(interaction, pool);
+          case "filamentstate": return handleFilamentState(interaction, pool);
           case "addproduct": return handleAddProduct(interaction, pool);
           case "help":
             return interaction.reply({
@@ -989,6 +1030,7 @@ export async function startDiscordBot(pool) {
                 "`/setprice <product> <price> [price_other]`",
                 "`/setstock <product> <color> <stock>` — variant stock",
                 "`/setfilamentstock <filament> <kg>` — filament kilos",
+                "`/filamentstate <filament> <state>` — opened / closed (can be opened) / closed (won't open)",
                 "`/addproduct` — add an item (attach .stl/.3mf for a preview)",
                 "`/ping` — is the bot alive?",
               ].join("\n"),
