@@ -102,7 +102,7 @@ function securityHeaders(req) {
 
 function sendJson(req, res, body, status = 200) {
   res.writeHead(status, { ...corsHeaders(req), ...securityHeaders(req), "Content-Type": "application/json" });
-  res.end(JSON.stringify(body));
+  res.end(req.method === "HEAD" ? undefined : JSON.stringify(body));
 }
 
 function clientIp(req) {
@@ -1392,7 +1392,7 @@ async function handleGetProductFile(req, res, productId) {
     return res.end();
   }
   res.writeHead(200, headers);
-  return res.end(file.file_data);
+  return res.end(req.method === "HEAD" ? undefined : file.file_data);
 }
 
 /* ---------------- shop-wide filaments (owner sets, applies to every product preview) ---------------- */
@@ -2300,6 +2300,10 @@ function serveStatic(req, res, pathname) {
       res.writeHead(304, headers);
       return res.end();
     }
+    if (req.method === "HEAD") {
+      res.writeHead(200, { ...headers, "Content-Length": stat.size });
+      return res.end();
+    }
     fs.readFile(fullPath, (err, data) => {
       if (err) {
         res.writeHead(404, { ...securityHeaders(req), "Content-Type": "text/plain" });
@@ -2316,7 +2320,8 @@ function serveStatic(req, res, pathname) {
 
 const server = http.createServer(async (req, res) => {
   const url = new URL(req.url, "http://localhost");
-  const route = `${req.method} ${url.pathname}`;
+  const routeMethod = req.method === "HEAD" ? "GET" : req.method;
+  const route = `${routeMethod} ${url.pathname}`;
 
   if (req.method === "OPTIONS") {
     res.writeHead(204, corsHeaders(req));
@@ -2337,7 +2342,7 @@ const server = http.createServer(async (req, res) => {
   }
 
   const fileMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/file$/);
-  if (req.method === "GET" && fileMatch) {
+  if (routeMethod === "GET" && fileMatch) {
     if (!(await requireDb(req, res))) return;
     try {
       return await handleGetProductFile(req, res, decodeURIComponent(fileMatch[1]));
@@ -2427,7 +2432,7 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
-  if (req.method === "GET" && serveStatic(req, res, url.pathname)) return;
+  if (routeMethod === "GET" && serveStatic(req, res, url.pathname)) return;
 
   res.writeHead(404, { "Content-Type": "text/plain" });
   res.end("Not found");
