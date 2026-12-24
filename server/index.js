@@ -92,7 +92,7 @@ function securityHeaders(req) {
     "Referrer-Policy": "same-origin",
     "X-Frame-Options": "DENY",
     "Content-Security-Policy":
-      "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; " +
+      "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net 'sha256-JdScvVUA/cDmBCFIYLh+HW5jutDgoIZymbVEtFkzU6k='; style-src 'self'; " +
       "img-src 'self' data: https:; connect-src 'self' https://cdn.jsdelivr.net; " +
       "font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
   };
