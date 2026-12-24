@@ -374,11 +374,17 @@ function renderProducts(products) {
 
 const DEFAULT_FINISH = { roughness: 0.48, metalness: 0, clearcoat: 0.18, transmission: 0 };
 let threeLib = null, model3dLib = null, thumbGl = null;
-let thumbChain = Promise.resolve();
+let thumbGlPromise = null;
 const modelTemplateCache = new Map();
 
-async function ensureThumbGl() {
-  if (thumbGl) return thumbGl;
+function ensureThumbGl() {
+  if (thumbGl) return Promise.resolve(thumbGl);
+  if (thumbGlPromise) return thumbGlPromise;
+  thumbGlPromise = initThumbGl().catch((e) => { thumbGlPromise = null; throw e; });
+  return thumbGlPromise;
+}
+
+async function initThumbGl() {
   threeLib = await import("three");
   model3dLib = await import("./model3d.js");
   const { RoomEnvironment } = await import("three/addons/environments/RoomEnvironment.js");
@@ -394,8 +400,14 @@ async function ensureThumbGl() {
   return thumbGl;
 }
 
-async function getModelTemplate(product) {
+function getModelTemplate(product) {
   if (modelTemplateCache.has(product.id)) return modelTemplateCache.get(product.id);
+  const promise = loadModelTemplate(product);
+  modelTemplateCache.set(product.id, promise);
+  return promise;
+}
+
+async function loadModelTemplate(product) {
   const headers = {};
   if (getToken()) headers.Authorization = `Bearer ${getToken()}`;
   const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(product.id)}/file`, { headers });
@@ -414,7 +426,6 @@ async function getModelTemplate(product) {
     sizeY: bounds.size.y,
     radius: bounds.radius,
   };
-  modelTemplateCache.set(product.id, template);
   return template;
 }
 
@@ -500,7 +511,10 @@ async function renderThumb(product, card, img, placeholderEl) {
 }
 
 function scheduleThumb(product, card, img, placeholderEl) {
-  thumbChain = thumbChain
+  // Parallel: template fetch/parse for every card overlaps; renderThumb's
+  // render+snapshot tail is synchronous, so sharing one renderer is safe.
+  ensureThumbGl()
+    .then(() => getModelTemplate(product))
     .then(() => renderThumb(product, card, img, placeholderEl))
     .catch((e) => console.warn("thumbnail render failed", e));
 }
