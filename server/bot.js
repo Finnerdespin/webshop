@@ -192,6 +192,63 @@ export async function setOrderStatusDb(pool, orderId, status) {
 
 /* ---------------- edit helpers (shared with command handlers) ---------------- */
 
+/* ---------------- read helpers (everything editable is also readable) ---------------- */
+
+export async function listUsersForBot(pool) {
+  const { rows } = await pool.query(
+    `select u.id, u.email, u.display_name, u.role, u.email_verified_at, u.created_at,
+            coalesce(sum(case when o.status = 'pending' then o.total_cents else 0 end), 0)::int as debt_cents,
+            count(o.id)::int as order_count
+     from public.users u
+     left join public.orders o on o.user_id = u.id
+     group by u.id
+     order by u.created_at asc
+     limit 100`,
+  );
+  return rows;
+}
+
+export async function getUserDetail(pool, email) {
+  const { rows } = await pool.query("select * from public.users where email = $1", [
+    String(email).trim().toLowerCase(),
+  ]);
+  const user = rows[0];
+  if (!user) throw new Error(`No account with e-mail ${email}.`);
+  const { rows: orders } = await pool.query(
+    "select * from public.orders where user_id = $1 order by created_at desc limit 10",
+    [user.id],
+  );
+  const debtCents = orders
+    .filter((o) => o.status === "pending")
+    .reduce((s, o) => s + o.total_cents, 0);
+  return { user, orders, debt_cents: debtCents };
+}
+
+export async function getProductDetail(pool, productId) {
+  const { rows } = await pool.query("select * from public.products where id = $1", [productId]);
+  const product = rows[0];
+  if (!product) throw new Error("Product not found.");
+  const { rows: variants } = await pool.query(
+    "select * from public.product_variants where product_id = $1 order by sort_order asc, created_at asc",
+    [productId],
+  );
+  const { rows: files } = await pool.query(
+    "select file_name, file_format from public.product_files where product_id = $1",
+    [productId],
+  );
+  return { product, variants, file: files[0] || null };
+}
+
+export async function getOrderDetail(pool, orderId) {
+  const { rows } = await pool.query(
+    `select o.*, u.email as buyer_email, u.display_name as buyer_name
+     from public.orders o join public.users u on u.id = o.user_id where o.id = $1`,
+    [orderId],
+  );
+  if (!rows[0]) throw new Error("Order not found.");
+  return rows[0];
+}
+
 export async function setUserRoleByEmail(pool, email, role) {
   const { rows } = await pool.query("select * from public.users where email = $1", [String(email).trim().toLowerCase()]);
   const target = rows[0];
@@ -345,7 +402,23 @@ const str = (name, description, { required = false, autocomplete = false } = {})
 const commands = [
   new SlashCommandBuilder().setName("ping").setDescription("Check the bot is alive"),
   new SlashCommandBuilder().setName("printqueue").setDescription("What to print, grouped per filament colour (pending + paid)"),
-  new SlashCommandBuilder().setName("debt").setDescription("Outstanding debt (pending orders) per customer"),
+  new SlashCommandBuilder()
+    .setName("debt")
+    .setDescription("Outstanding debt (pending orders) per customer, or for one user")
+    .addStringOption((o) => o.setName("user").setDescription("Account e-mail (optional — omit for everyone)").setAutocomplete(true)),
+  new SlashCommandBuilder().setName("users").setDescription("All accounts with roles and debt"),
+  new SlashCommandBuilder()
+    .setName("user")
+    .setDescription("One account in detail: role, verified, debt, recent orders")
+    .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true)),
+  new SlashCommandBuilder()
+    .setName("product")
+    .setDescription("One item in detail: variants, stock, thumbnail, model file")
+    .addStringOption((o) => o.setName("product").setDescription("Product").setAutocomplete(true).setRequired(true)),
+  new SlashCommandBuilder()
+    .setName("order")
+    .setDescription("One order in detail (use /paid, /cancelorder, /reopenorder to edit)")
+    .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder().setName("stock").setDescription("Shop filament kilo stock"),
   new SlashCommandBuilder().setName("products").setDescription("Shop items with price, grams and stock"),
   new SlashCommandBuilder().setName("orders").setDescription("Recent orders — pick one to change its status"),
@@ -437,6 +510,17 @@ async function handlePrintQueue(interaction, pool) {
 }
 
 async function handleDebt(interaction, pool) {
+  const onlyEmail = interaction.options.getString("user");
+  if (onlyEmail) {
+    return replyResult(interaction, async () => {
+      const { user, orders, debt_cents } = await getUserDetail(pool, onlyEmail);
+      const pending = orders.filter((o) => o.status === "pending");
+      const lines = pending.length
+        ? pending.map((o) => `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} (${o.status})`).join("\n")
+        : "No pending orders.";
+      return `**${user.display_name || user.email}** (${user.email}) owes **${fmtEUR(debt_cents)}**.\n${lines}`;
+    });
+  }
   const { rows } = await pool.query(
     `select u.email, u.display_name, coalesce(sum(o.total_cents),0)::int as debt_cents, count(*)::int as orders
      from public.orders o join public.users u on u.id = o.user_id
@@ -459,6 +543,83 @@ async function handleDebt(interaction, pool) {
   return interaction.reply({ embeds: [embed], ephemeral: true });
 }
 
+async function handleUsers(interaction, pool) {
+  const users = await listUsersForBot(pool);
+  const embed = new EmbedBuilder().setTitle(`Accounts (${users.length})`).setColor(0x17191c);
+  if (!users.length) {
+    embed.setDescription("No accounts yet.");
+  } else {
+    for (const u of users.slice(0, 25)) {
+      embed.addFields({
+        name: `${u.display_name || u.email} — ${u.role}`,
+        value: `${u.email} · ${u.email_verified_at ? "verified" : "unconfirmed"} · debt ${fmtEUR(u.debt_cents)} · ${u.order_count} order(s)`,
+      });
+    }
+    if (users.length > 25) embed.setFooter({ text: `…and ${users.length - 25} more — use /user <email> for one account` });
+  }
+  return interaction.reply({ embeds: [embed], ephemeral: true });
+}
+
+async function handleUser(interaction, pool) {
+  const email = interaction.options.getString("user", true);
+  return replyResult(interaction, async () => {
+    const { user, orders, debt_cents } = await getUserDetail(pool, email);
+    const recent = orders.length
+      ? orders.map((o) =>
+          `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} · ${o.status} · ${new Date(o.created_at).toLocaleDateString("en-GB")}`).join("\n")
+      : "No orders yet.";
+    return [
+      `**${user.display_name || user.email}**`,
+      `E-mail: ${user.email}`,
+      `Role: **${user.role}** · Verified: ${user.email_verified_at ? "yes" : "no"} · Member since ${new Date(user.created_at).toLocaleDateString("en-GB")}`,
+      `Outstanding debt: **${fmtEUR(debt_cents)}**`,
+      "",
+      "**Recent orders**",
+      recent,
+    ].join("\n");
+  });
+}
+
+async function handleProductDetail(interaction, pool) {
+  const productId = interaction.options.getString("product", true);
+  return replyResult(interaction, async () => {
+    const { product: p, variants, file } = await getProductDetail(pool, productId);
+    const lines = [
+      `**${p.name}**`,
+      `Price: ${fmtEUR(p.price_cents)}${p.two_parts && p.price_other_cents !== null ? ` – ${fmtEUR(p.price_other_cents)} (other filaments)` : ""}`,
+      `Grams: ${p.grams}${p.two_parts ? ` (part 1: ${p.part1_grams} g, part 2: ${p.part2_grams} g)` : ""} · Two parts: ${p.two_parts ? "yes" : "no"}`,
+      `Thumbnail: ${p.thumbnail_url || "—"}`,
+      `Model file: ${file ? `${file.file_name} (${file.file_format.toUpperCase()})` : "none"}`,
+      "",
+      "**Variants**",
+      ...(variants.length
+        ? variants.map((v) => `• ${v.color_name} ${v.color_hex} — stock ${v.stock}`)
+        : ["(none)"]),
+    ];
+    return lines.join("\n");
+  });
+}
+
+async function handleOrderDetail(interaction, pool) {
+  const orderId = interaction.options.getString("order", true);
+  return replyResult(interaction, async () => {
+    const o = await getOrderDetail(pool, orderId);
+    const lines = [
+      `**${o.product_name}** ×${o.quantity} — ${fmtEUR(o.total_cents)}`,
+      `Buyer: ${o.buyer_name ? `${o.buyer_name} · ` : ""}${o.buyer_email}`,
+      `Status: **${o.status}** · Ordered: ${new Date(o.created_at).toLocaleString("en-GB")}`,
+      o.part1_name
+        ? `Part 1: ${o.part1_name} ${o.part1_hex || ""} (${o.part1_grams} g)`
+        : `Colour: ${o.color_name} ${o.color_hex || ""}`,
+      ...(o.part1_name ? [`Part 2: ${o.part2_name} ${o.part2_hex || ""} (${o.part2_grams} g)`] : []),
+      `Filament used: ${o.filament_grams || 0} g`,
+      `Unit price: ${fmtEUR(o.unit_price_cents)}`,
+      `Order ID: ${o.id}`,
+    ];
+    return lines.join("\n");
+  });
+}
+
 async function handleStock(interaction, pool) {
   const { rows } = await pool.query("select filaments from public.shop_settings where id = 1");
   const filaments = rows[0]?.filaments || [];
@@ -469,7 +630,7 @@ async function handleStock(interaction, pool) {
     for (const f of filaments) {
       embed.addFields({
         name: `${f.line_name} ${f.name}`,
-        value: typeof f.stock_kg === "number" ? `${f.stock_kg} kg` : "untracked",
+        value: typeof f.stock_kg === "number" ? `${f.stock_kg} kg (${Math.round(f.stock_kg * 1000)} g)` : "untracked",
         inline: true,
       });
     }
@@ -479,20 +640,32 @@ async function handleStock(interaction, pool) {
 
 async function handleProducts(interaction, pool) {
   const { rows } = await pool.query(
-    `select p.*, (select coalesce(sum(stock),0) from public.product_variants v where v.product_id = p.id) as total_stock
+    `select p.*, (select coalesce(sum(stock),0) from public.product_variants v where v.product_id = p.id) as total_stock,
+            exists (select 1 from public.product_files f where f.product_id = p.id) as has_file
      from public.products p order by p.created_at desc limit 15`,
   );
+  const { rows: variantRows } = await pool.query(
+    "select product_id, color_name, stock from public.product_variants order by sort_order asc, created_at asc",
+  );
+  const variantsByProduct = new Map();
+  for (const v of variantRows) {
+    if (!variantsByProduct.has(v.product_id)) variantsByProduct.set(v.product_id, []);
+    variantsByProduct.get(v.product_id).push(v);
+  }
   const embed = new EmbedBuilder().setTitle("Shop items").setColor(0x17191c);
   if (!rows.length) {
     embed.setDescription("No items yet.");
   } else {
     for (const p of rows) {
+      const variants = variantsByProduct.get(p.id) || [];
       embed.addFields({
         name: p.name,
         value: [
           `Price: ${fmtEUR(p.price_cents)}${p.two_parts && p.price_other_cents !== null ? ` – ${fmtEUR(p.price_other_cents)}` : ""}`,
           `Grams: ${p.grams}${p.two_parts ? ` (${p.part1_grams} + ${p.part2_grams})` : ""}`,
           `Stock: ${p.total_stock}`,
+          variants.length ? `Variants: ${variants.map((v) => `${v.color_name} ×${v.stock}`).join(", ")}` : "Variants: none",
+          `File: ${p.has_file ? "yes" : "no"}`,
         ].join("\n"),
         inline: true,
       });
@@ -793,6 +966,10 @@ export async function startDiscordBot(pool) {
           case "stock": return handleStock(interaction, pool);
           case "products": return handleProducts(interaction, pool);
           case "orders": return handleOrders(interaction, pool);
+          case "users": return handleUsers(interaction, pool);
+          case "user": return handleUser(interaction, pool);
+          case "product": return handleProductDetail(interaction, pool);
+          case "order": return handleOrderDetail(interaction, pool);
           case "setrole": return handleSetRole(interaction, pool);
           case "promote": return handleSetRole(interaction, pool, "owner");
           case "demote": return handleSetRole(interaction, pool, "member");
@@ -813,6 +990,13 @@ export async function startDiscordBot(pool) {
                 "`/debt` — who owes what",
                 "`/stock` — shop filament kilos",
                 "`/products` — items, prices, grams, stock",
+                "",
+                "**Owner commands — read details**",
+                "`/users` — all accounts with roles + debt",
+                "`/user <user>` — one account: role, verified, debt, recent orders",
+                "`/product <product>` — variants/stock, thumbnail, model file, grams",
+                "`/order <order>` — one order: buyer, parts/colours, grams, status",
+                "`/debt [user]` — everyone, or just that user",
                 "",
                 "**Owner commands — edit**",
                 "`/setrole <user> <role>` · `/promote <user>` · `/demote <user>`",
