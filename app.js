@@ -1217,26 +1217,85 @@ els.confirmAddFilamentBtn.addEventListener("click", async () => {
 });
 renderShopFilamentRows();
 
-/* ---------------- hero 3D stage & owner console tabs ---------------- */
+/* ---------------- hero 3D showcase & owner console tabs ---------------- */
 
+const heroEl = document.querySelector(".hero");
 const heroStage = $("heroStage");
 const heroSwatches = $("heroSwatches");
 const heroFilamentCount = $("heroFilamentCount");
 const heroPreviewLink = $("heroPreviewLink");
+const heroFeatureName = $("heroFeatureName");
+const heroFeaturePrice = $("heroFeaturePrice");
+const heroActiveSwatch = $("heroActiveSwatch");
+const heroActiveName = $("heroActiveName");
+const heroActiveHex = $("heroActiveHex");
+const heroPartToggle = $("heroPartToggle");
+const heroPartButtons = [...document.querySelectorAll(".part-toggle-btn")];
 let heroStarted = false;
+let heroFeature = null;
+let heroPart = 0;
+let heroSelected = [0, 1];
+let heroMaterials = []; // one materials array per hero mesh
+
+function heroFinish(index) {
+  const f = shopFilamentEntries[index];
+  return f
+    ? { hex: f.hex, finish: f.finish || DEFAULT_FINISH, name: f.name, line: f.line_name || "PLA" }
+    : { hex: "#9aa7b5", finish: DEFAULT_FINISH, name: "Default", line: "PLA" };
+}
 
 function renderHeroFilaments() {
   heroSwatches.replaceChildren();
-  for (const f of shopFilamentEntries.slice(0, 14)) {
-    const dot = document.createElement("span");
-    dot.className = "hero-filament-dot";
-    dot.style.background = f.hex;
-    dot.title = `${f.line_name} ${f.name} · ${f.hex}`;
-    heroSwatches.append(dot);
+  for (let i = 0; i < shopFilamentEntries.length; i++) {
+    const f = shopFilamentEntries[i];
+    const btn = document.createElement("button");
+    btn.type = "button";
+    btn.className = "hero-swatch";
+    btn.style.background = f.hex;
+    btn.title = `${f.line_name} ${f.name} · ${f.hex}`;
+    btn.setAttribute("aria-label", `${f.line_name} ${f.name}, ${f.hex}`);
+    btn.addEventListener("click", () => {
+      heroSelected[heroPart] = i;
+      updateHeroSelection();
+    });
+    heroSwatches.append(btn);
   }
   heroFilamentCount.textContent = shopFilamentEntries.length
-    ? `${shopFilamentEntries.length} filament colours · drag to rotate`
-    : "Drag to rotate · scroll to zoom";
+    ? String(shopFilamentEntries.length)
+    : "All";
+  updateHeroSelection();
+}
+
+function updateHeroSelection() {
+  const twoParts = !!(heroFeature && heroFeature.two_parts);
+  const a = heroFinish(heroSelected[0]);
+  const b = heroFinish(heroSelected[1]);
+  const active = twoParts && heroPart === 1 ? b : a;
+  heroActiveSwatch.style.background = active.hex;
+  heroActiveName.textContent = twoParts ? `${a.name} + ${b.name}` : a.name;
+  heroActiveHex.textContent = twoParts
+    ? `${a.hex} · ${b.hex}`
+    : `${a.line} · ${a.hex}`;
+  heroEl.style.setProperty("--hero-glow", `color-mix(in srgb, ${active.hex} 22%, transparent)`);
+  [...heroSwatches.children].forEach((btn, idx) => {
+    btn.setAttribute("aria-pressed", String(idx === heroSelected[twoParts ? heroPart : 0]));
+  });
+  for (const mats of heroMaterials) {
+    model3dLib.applyFinish(mats[0], a.hex, a.finish);
+    if (mats.length > 1) model3dLib.applyFinish(mats[1], b.hex, b.finish);
+  }
+}
+
+for (const btn of heroPartButtons) {
+  btn.addEventListener("click", () => {
+    heroPart = Number(btn.dataset.heroPart);
+    for (const b of heroPartButtons) {
+      const on = b === btn;
+      b.classList.toggle("active", on);
+      b.setAttribute("aria-selected", String(on));
+    }
+    updateHeroSelection();
+  });
 }
 
 async function initHero(products) {
@@ -1244,6 +1303,12 @@ async function initHero(products) {
   const featured = products.find((p) => p.has_file);
   if (!featured) return;
   heroStarted = true;
+  heroFeature = featured;
+  heroPartToggle.hidden = !featured.two_parts;
+  heroFeatureName.textContent = featured.name;
+  heroFeaturePrice.textContent = featured.two_parts && featured.price_other_cents != null
+    ? `${formatPrice(featured.price_cents)} – ${formatPrice(featured.price_other_cents)}`
+    : formatPrice(featured.price_cents);
   heroPreviewLink.href = `preview.html?product=${encodeURIComponent(featured.id)}`;
   heroPreviewLink.hidden = false;
   try {
@@ -1258,28 +1323,19 @@ async function initHero(products) {
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    renderer.toneMappingExposure = 0.95;
+    renderer.toneMappingExposure = 1.0;
     renderer.outputColorSpace = THREE.SRGBColorSpace;
     heroStage.append(renderer.domElement);
 
     const scene = new THREE.Scene();
     scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
 
-    const finishOf = (f) => ({
-      hex: f?.hex || f?.color_hex || "#9aa7b5",
-      finish: f?.finish || DEFAULT_FINISH,
-    });
-    const colors = featured.two_parts
-      ? [finishOf(shopFilamentEntries[0]), finishOf(shopFilamentEntries[1] || shopFilamentEntries[0])]
-      : [finishOf(shopFilamentEntries[0] || featured.variants.find((v) => v.stock > 0) || featured.variants[0])];
-
+    heroMaterials = [];
     const group = new THREE.Group();
     for (const geometry of template.geometries) {
-      const mats = (featured.two_parts && colors.length === 2 ? colors : [colors[0]]).map((c) => {
-        const m = model3dLib.makeFilamentMaterial(c.hex);
-        model3dLib.applyFinish(m, c.hex, c.finish);
-        return m;
-      });
+      const mats = [model3dLib.makeFilamentMaterial("#9aa7b5")];
+      if (featured.two_parts) mats.push(model3dLib.makeFilamentMaterial("#9aa7b5"));
+      heroMaterials.push(mats);
       const mesh = new THREE.Mesh(geometry, mats.length === 2 ? mats : mats[0]);
       mesh.position.set(-template.center.x, -template.minY, -template.center.z);
       mesh.castShadow = true;
@@ -1287,8 +1343,9 @@ async function initHero(products) {
       group.add(mesh);
     }
     scene.add(group);
+    renderHeroFilaments();
 
-    const key = new THREE.DirectionalLight(0xffffff, 1.5);
+    const key = new THREE.DirectionalLight(0xffffff, 1.55);
     key.position.set(template.radius * 1.4, template.radius * 2.4, template.radius * 1.5);
     key.castShadow = true;
     key.shadow.mapSize.set(1024, 1024);
@@ -1296,26 +1353,28 @@ async function initHero(products) {
     const s = template.radius * 1.7;
     sc.left = -s; sc.right = s; sc.top = s; sc.bottom = -s; sc.near = 1; sc.far = template.radius * 10;
     key.target.position.set(0, template.sizeY / 2, 0);
-    scene.add(key, key.target, new THREE.AmbientLight(0xffffff, 0.35));
+    const rim = new THREE.DirectionalLight(0xc7d8ff, 0.55);
+    rim.position.set(-template.radius * 1.6, template.radius * 1.2, -template.radius * 1.8);
+    scene.add(key, key.target, rim, new THREE.AmbientLight(0xffffff, 0.35));
 
     const ground = new THREE.Mesh(
       new THREE.PlaneGeometry(template.radius * 12, template.radius * 12),
-      new THREE.ShadowMaterial({ opacity: 0.3 }),
+      new THREE.ShadowMaterial({ opacity: 0.38 }),
     );
     ground.rotation.x = -Math.PI / 2;
     ground.receiveShadow = true;
     scene.add(ground);
 
     const camera = new THREE.PerspectiveCamera(36, 1, Math.max(template.radius / 100, 0.05), template.radius * 120);
-    camera.position.set(template.radius * 2.6, template.radius * 1.9, template.radius * 3.0);
+    camera.position.set(template.radius * 2.2, template.radius * 1.6, template.radius * 2.4);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, template.sizeY / 2, 0);
     controls.enableDamping = true;
     controls.enablePan = false;
     controls.autoRotate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
     controls.autoRotateSpeed = 0.9;
-    controls.minDistance = template.radius * 2;
-    controls.maxDistance = template.radius * 6;
+    controls.minDistance = template.radius * 1.7;
+    controls.maxDistance = template.radius * 5.5;
     controls.update();
 
     function resizeHero() {
@@ -1334,6 +1393,7 @@ async function initHero(products) {
     })();
   } catch (e) {
     console.warn("hero 3D stage failed", e);
+    heroStage.dataset.heroError = String(e);
   }
 }
 

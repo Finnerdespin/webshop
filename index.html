@@ -30,20 +30,50 @@
 </header>
 
 <section class="hero" aria-label="Featured 3D preview">
-  <div class="hero-stage" id="heroStage" aria-hidden="true"></div>
-  <div class="hero-vignette" aria-hidden="true"></div>
-  <div class="hero-content">
-    <p class="eyebrow"><span class="eyebrow-dot"></span>3D PRINTED · BAMBU LAB FILAMENTS</p>
-    <h1>Pick the colour.<br />See it in 3D.</h1>
-    <p class="hero-sub">Every item is printed to order. Rotate the model, choose your filament, and order on account.</p>
-    <div class="hero-actions">
-      <a class="primary-btn hero-cta" href="#shop">Browse items</a>
-      <a class="ghost-btn hero-secondary" href="preview.html" id="heroPreviewLink" hidden>Open full 3D viewer</a>
+  <div class="hero-bg" aria-hidden="true"></div>
+  <div class="hero-inner">
+    <div class="hero-copy">
+      <p class="eyebrow hero-eyebrow"><span class="eyebrow-dot"></span>PRINTED TO ORDER · BAMBU LAB FILAMENTS</p>
+      <h1>See your print<br /><span class="hero-highlight">in real colour.</span></h1>
+      <p class="hero-sub">Spin the live 3D model, try a filament, and order on account. No payment at checkout — your owner settles up with you.</p>
+      <div class="hero-actions">
+        <a class="primary-btn hero-cta" href="#shop">Browse the collection</a>
+        <a class="ghost-btn hero-secondary" href="preview.html" id="heroPreviewLink" hidden>Open full 3D viewer <span aria-hidden="true">↗</span></a>
+      </div>
+      <ul class="hero-facts">
+        <li><strong id="heroFilamentCount">14</strong><span>filament colours</span></li>
+        <li><strong>Made to order</strong><span>printed when you order</span></li>
+        <li><strong>On account</strong><span>pay your owner later</span></li>
+      </ul>
     </div>
-  </div>
-  <div class="hero-footer">
-    <div class="hero-filaments" id="heroSwatches" aria-hidden="true"></div>
-    <p class="hero-hint" id="heroFilamentCount">Drag to rotate · scroll to zoom</p>
+
+    <div class="hero-showcase">
+      <div class="showcase-top">
+        <div>
+          <p class="eyebrow">FEATURED ITEM</p>
+          <p class="showcase-name" id="heroFeatureName">Featured 3D model</p>
+        </div>
+        <span class="showcase-price" id="heroFeaturePrice"></span>
+      </div>
+      <div class="hero-stage" id="heroStage" aria-label="Interactive 3D model — drag to rotate"></div>
+      <div class="hero-picker">
+        <div class="hero-picker-head">
+          <div class="hero-active">
+            <span class="now-swatch hero-active-swatch" id="heroActiveSwatch"></span>
+            <div>
+              <p class="hero-active-name" id="heroActiveName">—</p>
+              <p class="hero-active-meta" id="heroActiveHex">—</p>
+            </div>
+          </div>
+          <div class="part-toggle" id="heroPartToggle" hidden role="tablist" aria-label="Choose model part">
+            <button type="button" class="part-toggle-btn active" data-hero-part="0" role="tab" aria-selected="true">Part 1</button>
+            <button type="button" class="part-toggle-btn" data-hero-part="1" role="tab" aria-selected="false">Part 2</button>
+          </div>
+        </div>
+        <div class="hero-swatches" id="heroSwatches" role="group" aria-label="Filament colours"></div>
+        <p class="hero-hint" id="heroHint">Drag to rotate · tap a colour to preview</p>
+      </div>
+    </div>
   </div>
 </section>
 
