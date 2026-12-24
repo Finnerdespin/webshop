@@ -20,6 +20,22 @@ import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { FILAMENT_LINES } from "../filaments.js";
 import { startDiscordBot } from "./bot.js";
+import {
+  buildPrintQueue as buildPrintQueueDomain,
+  checkRateLimit,
+  cleanupExpiredAuthData,
+  deductFilamentStock,
+  domainError,
+  fulfilmentOf,
+  getShopFilament,
+  insertAudit,
+  listShopFilamentsWithFallback,
+  paymentOf,
+  syncFilamentMirror,
+  transitionOrder,
+  upsertShopFilaments,
+} from "./domain.js";
+import { emailHtml, notifyLowFilament, notifyOrderReady, sendMail } from "./notify.js";
 
 const { Pool } = pg;
 
@@ -29,6 +45,12 @@ const RESEND_API_KEY = process.env.RESEND_API_KEY || "";
 const FROM = "Webshop <noreply@webshop.finnrijnhout.com>";
 const DEFAULT_ORIGIN = "http://localhost:3000";
 const ALLOWED_ORIGINS = new Set(["https://webshop.finnrijnhout.com"]);
+const SERVICE_VERSION = "1.1.0";
+const MIN_PASSWORD_LENGTH = 10;
+const MAX_QUANTITY_PER_ORDER = Number(process.env.MAX_QUANTITY_PER_ORDER || 99);
+const MAX_ORDER_TOTAL_CENTS = Number(process.env.MAX_ORDER_TOTAL_CENTS || 1_000_000);
+const HOUR_MS = 3600 * 1000;
+const FIFTEEN_MIN_MS = 15 * 60 * 1000;
 
 const isSupabaseUrl = (process.env.DATABASE_URL || "").includes("supabase.co");
 const pool = process.env.DATABASE_URL
@@ -53,15 +75,93 @@ function corsHeaders(req) {
       : DEFAULT_ORIGIN;
   return {
     "Access-Control-Allow-Origin": allowed,
-    "Access-Control-Allow-Headers": "authorization, content-type",
-    "Access-Control-Allow-Methods": "GET, POST, PATCH, OPTIONS",
+    "Access-Control-Allow-Headers": "authorization, content-type, idempotency-key",
+    "Access-Control-Allow-Methods": "GET, POST, PUT, PATCH, DELETE, OPTIONS",
     Vary: "Origin",
   };
 }
 
+function securityHeaders(req) {
+  const proto = String(req.headers["x-forwarded-proto"] || (req.socket?.encrypted ? "https" : "http"))
+    .split(",")[0].trim();
+  const headers = {
+    "X-Content-Type-Options": "nosniff",
+    "Referrer-Policy": "same-origin",
+    "X-Frame-Options": "DENY",
+    "Content-Security-Policy":
+      "default-src 'self'; script-src 'self' https://cdn.jsdelivr.net; style-src 'self'; " +
+      "img-src 'self' data: https:; connect-src 'self' https://cdn.jsdelivr.net; " +
+      "font-src 'self'; object-src 'none'; base-uri 'self'; frame-ancestors 'none'; form-action 'self'",
+  };
+  if (proto === "https") {
+    headers["Strict-Transport-Security"] = "max-age=31536000; includeSubDomains";
+  }
+  return headers;
+}
+
 function sendJson(req, res, body, status = 200) {
-  res.writeHead(status, { ...corsHeaders(req), "Content-Type": "application/json" });
+  res.writeHead(status, { ...corsHeaders(req), ...securityHeaders(req), "Content-Type": "application/json" });
   res.end(JSON.stringify(body));
+}
+
+function clientIp(req) {
+  const forwarded = String(req.headers["x-forwarded-for"] || "").split(",")[0].trim();
+  return forwarded || req.socket?.remoteAddress || "unknown";
+}
+
+async function enforceRateLimit(req, res, { scope, keyParts = [], limit, windowMs }) {
+  try {
+    const result = await checkRateLimit(pool, {
+      key: [scope, clientIp(req), ...keyParts].join(":").toLowerCase(),
+      limit,
+      windowMs,
+    });
+    if (!result.allowed) {
+      res.setHeader("Retry-After", String(result.retryAfterSeconds));
+      sendJson(req, res, { error: "Too many attempts — please wait a moment and try again.", code: "rate_limited" }, 429);
+      return false;
+    }
+    return true;
+  } catch (e) {
+    console.error("rate limit check failed", e);
+    return true;
+  }
+}
+
+function idempotencyKeyFrom(req, body) {
+  const raw = String(req.headers["idempotency-key"] || body?.idempotencyKey || "").trim();
+  if (!raw) return null;
+  if (raw.length > 128 || !/^[A-Za-z0-9:_-]+$/.test(raw)) return "__invalid__";
+  return raw;
+}
+
+async function findOrderByIdempotency(userId, key) {
+  if (!key || key === "__invalid__") return null;
+  const { rows } = await pool.query(
+    "select * from public.orders where user_id = $1 and idempotency_key = $2 limit 1",
+    [userId, key],
+  );
+  return rows[0] || null;
+}
+
+function validateQuantity(req, res, quantity) {
+  if (!Number.isInteger(quantity) || quantity < 1) {
+    sendJson(req, res, { error: "Quantity must be 1 or more." }, 400);
+    return false;
+  }
+  if (quantity > MAX_QUANTITY_PER_ORDER) {
+    sendJson(req, res, { error: `Quantity is limited to ${MAX_QUANTITY_PER_ORDER} per order.` }, 400);
+    return false;
+  }
+  return true;
+}
+
+function validateOrderTotal(req, res, totalCents) {
+  if (totalCents > MAX_ORDER_TOTAL_CENTS) {
+    sendJson(req, res, { error: "That order total is too large." }, 400);
+    return false;
+  }
+  return true;
 }
 
 function validSiteOrigin(value) {
@@ -94,15 +194,26 @@ function publicUser(row) {
 
 function readJson(req, maxBytes = 1_000_000) {
   return new Promise((resolve) => {
-    let data = "";
+    const chunks = [];
+    let bytes = 0;
+    let done = false;
+    const finish = (value) => {
+      if (!done) { done = true; resolve(value); }
+    };
     req.on("data", (chunk) => {
-      data += chunk;
-      if (data.length > maxBytes) req.destroy();
+      bytes += chunk.length;
+      if (bytes > maxBytes) {
+        req.destroy();
+        finish({});
+        return;
+      }
+      chunks.push(chunk);
     });
     req.on("end", () => {
-      try { resolve(data ? JSON.parse(data) : {}); } catch { resolve({}); }
+      const data = Buffer.concat(chunks).toString("utf8");
+      try { finish(data ? JSON.parse(data) : {}); } catch { finish({}); }
     });
-    req.on("error", () => resolve({}));
+    req.on("error", () => finish({}));
   });
 }
 
@@ -112,30 +223,7 @@ async function requireDb(req, res) {
   return false;
 }
 
-/* ---------------- mail (Resend) ---------------- */
-
-async function sendMail(to, subject, text, html) {
-  if (!RESEND_API_KEY) throw new Error("RESEND_API_KEY is not set");
-  const res = await fetch("https://api.resend.com/emails", {
-    method: "POST",
-    headers: {
-      Authorization: `Bearer ${RESEND_API_KEY}`,
-      "Content-Type": "application/json",
-    },
-    body: JSON.stringify({ from: FROM, to: [to], subject, text, html }),
-  });
-  if (!res.ok) {
-    const body = await res.text();
-    throw new Error(`Resend responded ${res.status}: ${body.slice(0, 200)}`);
-  }
-}
-
-const emailHtml = (intro, url, cta) =>
-  `<div style="font-family:system-ui,sans-serif;color:#17191c;max-width:480px">
-     <p>${intro}</p>
-     <p><a href="${url}" style="display:inline-block;background:#17191c;color:#fff;padding:10px 18px;border-radius:8px;text-decoration:none">${cta}</a></p>
-     <p style="color:#6b7280;font-size:13px">Or paste this link into your browser:<br>${url}</p>
-   </div>`;
+/* ---------------- mail (Resend) — sendMail/emailHtml live in notify.js ---------------- */
 
 function apiBaseUrl(req) {
   const proto = (req.headers["x-forwarded-proto"] || "https").split(",")[0].trim();
@@ -202,6 +290,10 @@ async function sendConfirmationEmail(req, user, origin) {
 
 /* ---------------- API handlers ---------------- */
 
+function passwordTooShort(password) {
+  return String(password || "").length < MIN_PASSWORD_LENGTH;
+}
+
 async function handleSignup(req, res) {
   const body = await readJson(req);
   const email = String(body.email ?? "").trim().toLowerCase();
@@ -210,7 +302,8 @@ async function handleSignup(req, res) {
   const origin = validSiteOrigin(body.siteOrigin);
 
   if (!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)) return sendJson(req, res, { error: "That e-mail address doesn't look right." }, 400);
-  if (password.length < 6) return sendJson(req, res, { error: "Use a password of at least 6 characters." }, 400);
+  if (passwordTooShort(password)) return sendJson(req, res, { error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.` }, 400);
+  if (!(await enforceRateLimit(req, res, { scope: "signup", keyParts: [email], limit: 5, windowMs: HOUR_MS }))) return;
 
   const existing = await pool.query("select id from public.users where email = $1", [email]);
   if (existing.rows[0]) return sendJson(req, res, { error: "An account with that e-mail already exists — try logging in." }, 409);
@@ -240,6 +333,7 @@ async function handleLogin(req, res) {
   const body = await readJson(req);
   const email = String(body.email ?? "").trim().toLowerCase();
   const password = String(body.password ?? "");
+  if (!(await enforceRateLimit(req, res, { scope: "login", keyParts: [email], limit: 10, windowMs: FIFTEEN_MIN_MS }))) return;
 
   const { rows } = await pool.query("select * from public.users where email = $1", [email]);
   const user = rows[0];
@@ -263,6 +357,7 @@ async function handleResendConfirmation(req, res) {
   const body = await readJson(req);
   const email = String(body.email ?? "").trim().toLowerCase();
   const origin = validSiteOrigin(body.siteOrigin);
+  if (!(await enforceRateLimit(req, res, { scope: "resend-confirmation", keyParts: [email], limit: 3, windowMs: HOUR_MS }))) return;
   const { rows } = await pool.query("select * from public.users where email = $1", [email]);
   const user = rows[0];
   if (user && !user.email_verified_at) {
@@ -276,6 +371,7 @@ async function handleForgot(req, res) {
   const body = await readJson(req);
   const email = String(body.email ?? "").trim().toLowerCase();
   const origin = validSiteOrigin(body.siteOrigin);
+  if (!(await enforceRateLimit(req, res, { scope: "forgot", keyParts: [email], limit: 3, windowMs: HOUR_MS }))) return;
   const { rows } = await pool.query("select * from public.users where email = $1", [email]);
   const user = rows[0];
   if (user) {
@@ -298,7 +394,8 @@ async function handleReset(req, res) {
   const body = await readJson(req);
   const token = String(body.token ?? "");
   const password = String(body.password ?? "");
-  if (password.length < 6) return sendJson(req, res, { error: "Use a password of at least 6 characters." }, 400);
+  if (passwordTooShort(password)) return sendJson(req, res, { error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.` }, 400);
+  if (!(await enforceRateLimit(req, res, { scope: "reset", limit: 10, windowMs: HOUR_MS }))) return;
 
   const row = await findToken(token, "reset");
   if (!row) return sendJson(req, res, { error: "This reset link is invalid or has expired. Request a new one." }, 400);
@@ -348,12 +445,24 @@ async function handleChangePassword(req, res) {
   const body = await readJson(req);
   const current = String(body.currentPassword ?? "");
   const next = String(body.newPassword ?? "");
-  if (next.length < 6) return sendJson(req, res, { error: "Use a password of at least 6 characters." }, 400);
+  if (passwordTooShort(next)) return sendJson(req, res, { error: `Use a password of at least ${MIN_PASSWORD_LENGTH} characters.` }, 400);
+  if (!(await enforceRateLimit(req, res, { scope: "change-password", keyParts: [user.id], limit: 5, windowMs: HOUR_MS }))) return;
   if (!(await verifyPassword(current, user.password_hash))) {
     return sendJson(req, res, { error: "Current password is wrong." }, 401);
   }
   const hash = await hashPassword(next);
   await pool.query("update public.users set password_hash = $1 where id = $2", [hash, user.id]);
+  // Revoke every other session; keep the current one usable.
+  const header = req.headers.authorization || "";
+  const currentTokenHash = sha256Hex(header.replace(/^Bearer\s+/i, "").trim());
+  if (currentTokenHash) {
+    await pool.query(
+      "delete from public.sessions where user_id = $1 and token_hash <> $2",
+      [user.id, currentTokenHash],
+    );
+  } else {
+    await pool.query("delete from public.sessions where user_id = $1", [user.id]);
+  }
   return sendJson(req, res, { message: "Password updated." });
 }
 
@@ -423,30 +532,39 @@ function publicProduct(row, variants) {
     part1_grams: row.part1_grams ?? 0,
     part2_grams: row.part2_grams ?? 0,
     grams: row.grams ?? 0,
+    estimated_minutes: row.estimated_minutes ?? 0,
+    archived_at: row.archived_at ?? null,
     thumbnail_url: row.thumbnail_url ?? null,
     has_file: !!row.has_file,
     file_name: row.file_name ?? null,
     file_format: row.file_format ?? null,
     created_at: row.created_at,
+    updated_at: row.updated_at ?? null,
     variants: variants.map((v) => ({
       id: v.id,
       color_name: v.color_name,
       color_hex: v.color_hex,
       stock: v.stock,
+      archived_at: v.archived_at ?? null,
     })),
   };
 }
 
-async function listProducts() {
+async function listProducts({ includeArchived = false } = {}) {
   const { rows: products } = await pool.query(
     `select p.*, pf.file_name, pf.file_format, (pf.product_id is not null) as has_file
      from public.products p
      left join public.product_files pf on pf.product_id = p.id
+     where ($1::boolean or p.archived_at is null)
      order by p.created_at desc`,
+    [includeArchived],
   );
   if (!products.length) return [];
   const { rows: variants } = await pool.query(
-    "select * from public.product_variants order by sort_order asc, created_at asc",
+    `select * from public.product_variants
+     where ($1::boolean or archived_at is null)
+     order by sort_order asc, created_at asc`,
+    [includeArchived],
   );
   const byProduct = new Map();
   for (const v of variants) {
@@ -456,8 +574,37 @@ async function listProducts() {
   return products.map((p) => publicProduct(p, byProduct.get(p.id) || []));
 }
 
-async function handleListProducts(req, res) {
-  return sendJson(req, res, { products: await listProducts() });
+async function handleListProducts(req, res, url) {
+  const user = await getSessionUser(req).catch(() => null);
+  const includeArchived = user?.role === "owner"
+    && ["1", "true"].includes(String(url?.searchParams?.get("include_archived") || "").toLowerCase());
+  return sendJson(req, res, { products: await listProducts({ includeArchived }) });
+}
+
+function parseEstimatedMinutes(value) {
+  const n = Number(value ?? 0);
+  return Number.isInteger(n) && n >= 0 ? n : null;
+}
+
+function parseModelFile(body) {
+  if (body.fileBase64 === undefined && body.fileName === undefined) return null;
+  const fileName = String(body.fileName ?? "").trim().slice(0, 200);
+  const ext = fileName.split(".").pop()?.toLowerCase();
+  if (!fileName || (ext !== "stl" && ext !== "3mf")) {
+    throw domainError("Model file must be a .stl or .3mf file.");
+  }
+  const b64 = String(body.fileBase64 ?? "").replace(/\s+/g, "");
+  if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) throw domainError("Model file data is invalid.");
+  const data = Buffer.from(b64, "base64");
+  if (!data.length) throw domainError("Model file is empty.");
+  if (data.length > MAX_FILE_BYTES) throw domainError("Model file is too large (max 10 MB).");
+  return {
+    fileName,
+    format: ext,
+    data,
+    sha256: sha256Hex(data),
+    sizeBytes: data.length,
+  };
 }
 
 const MAX_FILE_BYTES = 10 * 1024 * 1024;
@@ -479,6 +626,10 @@ async function handleCreateProduct(req, res) {
   const grams = Number(body.grams ?? 0);
   if (!Number.isInteger(grams) || grams < 0) {
     return sendJson(req, res, { error: "Grams per item must be a whole number (0 = unknown)." }, 400);
+  }
+  const estimatedMinutes = parseEstimatedMinutes(body.estimatedMinutes ?? body.estimated_minutes);
+  if (estimatedMinutes === null) {
+    return sendJson(req, res, { error: "Estimated minutes must be a whole number (0 = unknown)." }, 400);
   }
 
   const twoParts = body.twoParts === true;
@@ -536,30 +687,18 @@ async function handleCreateProduct(req, res) {
 
   // Optional model file (.stl/.3mf), sent base64-encoded by the owner form.
   let modelFile = null;
-  if (body.fileBase64 !== undefined || body.fileName !== undefined) {
-    const fileName = String(body.fileName ?? "").trim().slice(0, 200);
-    const ext = fileName.split(".").pop()?.toLowerCase();
-    if (!fileName || (ext !== "stl" && ext !== "3mf")) {
-      return sendJson(req, res, { error: "Model file must be a .stl or .3mf file." }, 400);
-    }
-    const b64 = String(body.fileBase64 ?? "").replace(/\s+/g, "");
-    if (!/^[A-Za-z0-9+/]+={0,2}$/.test(b64)) {
-      return sendJson(req, res, { error: "Model file data is invalid." }, 400);
-    }
-    const data = Buffer.from(b64, "base64");
-    if (!data.length) return sendJson(req, res, { error: "Model file is empty." }, 400);
-    if (data.length > MAX_FILE_BYTES) {
-      return sendJson(req, res, { error: "Model file is too large (max 10 MB)." }, 400);
-    }
-    modelFile = { fileName, format: ext, data };
+  try {
+    modelFile = parseModelFile(body);
+  } catch (e) {
+    return sendJson(req, res, { error: e.message }, e.statusCode || 400);
   }
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      "insert into public.products (name, price_cents, thumbnail_url, grams, price_other_cents, two_parts, part1_grams, part2_grams) values ($1,$2,$3,$4,$5,$6,$7,$8) returning *",
-      [name, priceCents, thumbnailUrl, grams, priceOtherCents, twoParts, part1Grams, part2Grams],
+      "insert into public.products (name, price_cents, thumbnail_url, grams, estimated_minutes, price_other_cents, two_parts, part1_grams, part2_grams) values ($1,$2,$3,$4,$5,$6,$7,$8,$9) returning *",
+      [name, priceCents, thumbnailUrl, grams, estimatedMinutes, priceOtherCents, twoParts, part1Grams, part2Grams],
     );
     const product = rows[0];
     const inserted = [];
@@ -573,10 +712,15 @@ async function handleCreateProduct(req, res) {
     }
     if (modelFile) {
       await client.query(
-        "insert into public.product_files (product_id, file_name, file_format, file_data) values ($1,$2,$3,$4)",
-        [product.id, modelFile.fileName, modelFile.format, modelFile.data],
+        "insert into public.product_files (product_id, file_name, file_format, file_data, file_sha256, file_size_bytes) values ($1,$2,$3,$4,$5,$6)",
+        [product.id, modelFile.fileName, modelFile.format, modelFile.data, modelFile.sha256, modelFile.sizeBytes],
       );
     }
+    await insertAudit(client, {
+      actorType: "user", actorId: owner.id, action: "product.created",
+      entityType: "product", entityId: product.id, after: { name: product.name, price_cents: product.price_cents },
+      metadata: { actorEmail: owner.email },
+    });
     await client.query("COMMIT");
     if (modelFile) {
       product.has_file = true;
@@ -590,6 +734,211 @@ async function handleCreateProduct(req, res) {
   } finally {
     client.release();
   }
+}
+
+/* ---------------- catalogue management (owner edits/archives) ---------------- */
+
+function normalizeThumbnailUrl(value) {
+  let thumbnailUrl = String(value ?? "").trim();
+  if (!thumbnailUrl) return null;
+  const u = new URL(thumbnailUrl);
+  if (!["http:", "https:"].includes(u.protocol)) throw domainError("Thumbnail must be an http(s) image URL.");
+  thumbnailUrl = u.toString();
+  if (thumbnailUrl.length > 2000) throw domainError("Thumbnail URL is too long.");
+  return thumbnailUrl;
+}
+
+async function handlePatchProduct(req, res, productId) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  if (!UUID_RE.test(productId)) return sendJson(req, res, { error: "Item not found." }, 404);
+  const body = await readJson(req, MAX_FILE_BYTES * 2);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query("select * from public.products where id = $1 for update", [productId]);
+    const product = rows[0];
+    if (!product) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Item not found." }, 404);
+    }
+    const next = { ...product };
+    if (body.name !== undefined) {
+      next.name = String(body.name ?? "").trim().slice(0, 120);
+      if (!next.name) throw domainError("Give the item a name.");
+    }
+    if (body.price !== undefined) {
+      const v = Number(body.price);
+      if (!Number.isFinite(v) || v < 0) throw domainError("Price must be 0 or more.");
+      next.price_cents = Math.round(v * 100);
+    }
+    if (body.priceCents !== undefined) {
+      const v = Number(body.priceCents);
+      if (!Number.isInteger(v) || v < 0) throw domainError("Price cents must be a whole number (0 or more).");
+      next.price_cents = v;
+    }
+    if (body.priceOther !== undefined) {
+      if (body.priceOther === null) next.price_other_cents = null;
+      else {
+        const v = Number(body.priceOther);
+        if (!Number.isFinite(v) || v < 0) throw domainError("Other-filament price must be 0 or more.");
+        next.price_other_cents = Math.round(v * 100);
+      }
+    }
+    if (body.grams !== undefined) {
+      const v = Number(body.grams);
+      if (!Number.isInteger(v) || v < 0) throw domainError("Grams must be a whole number (0 or more).");
+      next.grams = v;
+    }
+    if (body.part1Grams !== undefined || body.part1_grams !== undefined) {
+      const v = Number(body.part1Grams ?? body.part1_grams);
+      if (!Number.isInteger(v) || v < 0) throw domainError("Part grams must be whole numbers (0 or more).");
+      next.part1_grams = v;
+    }
+    if (body.part2Grams !== undefined || body.part2_grams !== undefined) {
+      const v = Number(body.part2Grams ?? body.part2_grams);
+      if (!Number.isInteger(v) || v < 0) throw domainError("Part grams must be whole numbers (0 or more).");
+      next.part2_grams = v;
+    }
+    if (body.twoParts !== undefined) next.two_parts = body.twoParts === true;
+    const est = body.estimatedMinutes !== undefined ? body.estimatedMinutes : body.estimated_minutes;
+    if (est !== undefined) {
+      const v = parseEstimatedMinutes(est);
+      if (v === null) throw domainError("Estimated minutes must be a whole number (0 or more).");
+      next.estimated_minutes = v;
+    }
+    if (body.thumbnailUrl !== undefined || body.thumbnail_url !== undefined) {
+      next.thumbnail_url = normalizeThumbnailUrl(body.thumbnailUrl ?? body.thumbnail_url);
+    }
+    if (body.archived !== undefined) {
+      next.archived_at = body.archived ? new Date().toISOString() : null;
+    }
+    if (body.archived_at !== undefined) next.archived_at = body.archived_at || null;
+    if (next.two_parts && (next.price_other_cents === null || next.price_other_cents === undefined)) {
+      throw domainError("Two-part items need a price for other filaments.");
+    }
+
+    const { rows: updated } = await client.query(
+      `update public.products set name = $1, price_cents = $2, thumbnail_url = $3, grams = $4,
+         estimated_minutes = $5, price_other_cents = $6, two_parts = $7, part1_grams = $8,
+         part2_grams = $9, archived_at = $10 where id = $11 returning *`,
+      [next.name, next.price_cents, next.thumbnail_url, next.grams, next.estimated_minutes,
+       next.price_other_cents, next.two_parts, next.part1_grams, next.part2_grams,
+       next.archived_at, productId],
+    );
+
+    let modelFile = null;
+    if (body.fileBase64 !== undefined || body.fileName !== undefined) {
+      modelFile = parseModelFile(body);
+      await client.query(
+        `insert into public.product_files (product_id, file_name, file_format, file_data, file_sha256, file_size_bytes)
+         values ($1,$2,$3,$4,$5,$6)
+         on conflict (product_id) do update set file_name = excluded.file_name,
+           file_format = excluded.file_format, file_data = excluded.file_data,
+           file_sha256 = excluded.file_sha256, file_size_bytes = excluded.file_size_bytes`,
+        [productId, modelFile.fileName, modelFile.format, modelFile.data, modelFile.sha256, modelFile.sizeBytes],
+      );
+    }
+    if (body.removeFile === true) {
+      await client.query("delete from public.product_files where product_id = $1", [productId]);
+      modelFile = null;
+    }
+    await insertAudit(client, {
+      actorType: "user", actorId: owner.id, action: "product.updated",
+      entityType: "product", entityId: productId, before: product, after: updated[0],
+      metadata: { actorEmail: owner.email, fileReplaced: !!modelFile },
+    });
+    await client.query("COMMIT");
+    const result = updated[0];
+    result.has_file = !!modelFile || (body.removeFile ? false : undefined);
+    const variantsRes = await pool.query(
+      "select * from public.product_variants where product_id = $1 order by sort_order asc, created_at asc", [productId],
+    );
+    const fileRes = await pool.query(
+      "select file_name, file_format from public.product_files where product_id = $1", [productId],
+    );
+    result.has_file = !!fileRes.rows[0];
+    result.file_name = fileRes.rows[0]?.file_name ?? null;
+    result.file_format = fileRes.rows[0]?.file_format ?? null;
+    return sendJson(req, res, { product: publicProduct(result, variantsRes.rows) });
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (e instanceof TypeError && /Invalid URL/.test(e.message)) {
+      return sendJson(req, res, { error: "Thumbnail must be an http(s) image URL." }, 400);
+    }
+    return sendJson(req, res, { error: e.message || "Something went wrong." }, e.statusCode || 400);
+  } finally {
+    client.release();
+  }
+}
+
+async function handlePatchVariant(req, res, productId, variantId) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  if (!UUID_RE.test(productId) || !UUID_RE.test(variantId)) {
+    return sendJson(req, res, { error: "Variant not found." }, 404);
+  }
+  const body = await readJson(req);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const { rows } = await client.query(
+      "select * from public.product_variants where id = $1 and product_id = $2 for update",
+      [variantId, productId],
+    );
+    const variant = rows[0];
+    if (!variant) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Variant not found." }, 404);
+    }
+    const next = { ...variant };
+    if (body.colorName !== undefined || body.color_name !== undefined) {
+      next.color_name = String(body.colorName ?? body.color_name ?? "").trim().slice(0, 60);
+      if (!next.color_name) throw domainError("Every variant needs a colour name.");
+    }
+    if (body.colorHex !== undefined || body.color_hex !== undefined) {
+      let hex = String(body.colorHex ?? body.color_hex ?? "").trim();
+      if (!/^#[0-9a-f]{6}$/i.test(hex)) throw domainError("Colour needs a hex like #C12E1F.");
+      next.color_hex = hex.toUpperCase();
+    }
+    if (body.stock !== undefined) {
+      const v = Number(body.stock);
+      if (!Number.isInteger(v) || v < 0) throw domainError("Stock must be a whole number (0 or more).");
+      next.stock = v;
+    }
+    if (body.archived !== undefined) next.archived_at = body.archived ? new Date().toISOString() : null;
+    if (body.archived_at !== undefined) next.archived_at = body.archived_at || null;
+    const { rows: updated } = await client.query(
+      "update public.product_variants set color_name = $1, color_hex = $2, stock = $3, archived_at = $4 where id = $5 returning *",
+      [next.color_name, next.color_hex, next.stock, next.archived_at, variantId],
+    );
+    await insertAudit(client, {
+      actorType: "user", actorId: owner.id, action: "product_variant.updated",
+      entityType: "product_variant", entityId: variantId, before: variant, after: updated[0],
+      metadata: { actorEmail: owner.email, productId },
+    });
+    await client.query("COMMIT");
+    return sendJson(req, res, { variant: updated[0] });
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    return sendJson(req, res, { error: e.message || "Something went wrong." }, e.statusCode || 400);
+  } finally {
+    client.release();
+  }
+}
+
+async function handleListAuditLogs(req, res, url) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  const limit = Math.min(200, Math.max(1, Number(url.searchParams.get("limit") || 50)));
+  const entityType = url.searchParams.get("entity_type") || "";
+  const params = [limit];
+  let where = "";
+  if (entityType) { params.push(entityType); where = "where entity_type = $2"; }
+  const { rows } = await pool.query(
+    `select * from public.audit_logs ${where} order by created_at desc limit $1`, params,
+  );
+  return sendJson(req, res, { audit_logs: rows });
 }
 
 /* ---------------- orders (logged-in users order; pending = debt) ---------------- */
@@ -613,16 +962,34 @@ function publicOrder(row) {
     filament_grams: row.filament_grams ?? 0,
     part1_name: row.part1_name ?? null,
     part1_hex: row.part1_hex ?? null,
-    part2_name: row.part2_name ?? null,
-    part2_hex: row.part2_hex ?? null,
+    part1_line_id: row.part1_line_id ?? null,
+    part2_line_id: row.part2_line_id ?? null,
+    part1_grams: row.part1_grams ?? 0,
+    part2_grams: row.part2_grams ?? 0,
+    filament_line_id: row.filament_line_id ?? null,
+    filament_name: row.filament_name ?? null,
     status: row.status,
+    fulfilment_status: fulfilmentOf(row),
+    payment_status: paymentOf(row),
+    estimated_minutes: row.estimated_minutes ?? 0,
+    printing_started_at: row.printing_started_at ?? null,
+    ready_at: row.ready_at ?? null,
+    collected_at: row.collected_at ?? null,
+    paid_at: row.paid_at ?? null,
+    cancelled_at: row.cancelled_at ?? null,
+    waived_at: row.waived_at ?? null,
     created_at: row.created_at,
+    updated_at: row.updated_at ?? null,
   };
 }
 
 async function debtForUser(userId) {
   const { rows } = await pool.query(
-    "select coalesce(sum(total_cents), 0)::int as debt_cents from public.orders where user_id = $1 and status = 'pending'",
+    `select coalesce(sum(total_cents), 0)::int as debt_cents from public.orders
+     where user_id = $1
+       and coalesce(payment_status, case when status = 'paid' then 'paid'
+                                         when status = 'cancelled' then 'waived' else 'unpaid' end) = 'unpaid'
+       and coalesce(fulfilment_status, case when status = 'cancelled' then 'cancelled' else 'queued' end) <> 'cancelled'`,
     [userId],
   );
   return rows[0].debt_cents;
@@ -639,21 +1006,34 @@ async function handleCreateOrder(req, res) {
   if (!UUID_RE.test(productId) || !UUID_RE.test(variantId)) {
     return sendJson(req, res, { error: "Pick a product and a colour variant." }, 400);
   }
-  if (!Number.isInteger(quantity) || quantity < 1) {
-    return sendJson(req, res, { error: "Quantity must be 1 or more." }, 400);
+  if (!validateQuantity(req, res, quantity)) return;
+  const idempotencyKey = idempotencyKeyFrom(req, body);
+  if (idempotencyKey === "__invalid__") {
+    return sendJson(req, res, { error: "Idempotency key is invalid." }, 400);
+  }
+  if (idempotencyKey) {
+    const existing = await findOrderByIdempotency(user.id, idempotencyKey);
+    if (existing && existing.product_id === productId && existing.variant_id === variantId && existing.quantity === quantity) {
+      return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+    }
+    if (existing) {
+      return sendJson(req, res, { error: "This idempotency key was already used for a different order." }, 409);
+    }
   }
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
     const { rows } = await client.query(
-      `select p.name as product_name, p.price_cents, p.grams, v.id as variant_id, v.color_name, v.color_hex, v.stock
+      `select p.name as product_name, p.price_cents, p.grams, p.estimated_minutes,
+              p.archived_at as product_archived_at,
+              v.id as variant_id, v.color_name, v.color_hex, v.stock, v.archived_at as variant_archived_at
        from public.product_variants v join public.products p on p.id = v.product_id
        where v.id = $1 and v.product_id = $2 for update of v`,
       [variantId, productId],
     );
     const variant = rows[0];
-    if (!variant) {
+    if (!variant || variant.product_archived_at || variant.variant_archived_at) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: "That variant doesn't exist for this product." }, 400);
     }
@@ -661,55 +1041,64 @@ async function handleCreateOrder(req, res) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
     }
+    if (!validateOrderTotal(req, res, variant.price_cents * quantity)) {
+      await client.query("ROLLBACK");
+      return;
+    }
     await client.query("update public.product_variants set stock = stock - $1 where id = $2", [quantity, variantId]);
 
-    // Filament consumption: if the product has grams and a shop filament
-    // with a tracked stock_kg matches the variant colour, deduct it.
-    let filamentLineId = null, filamentName = null, filamentGrams = 0;
+    // Matching tracked shop filament (by colour name, legacy behaviour).
+    let match = null;
     if ((variant.grams || 0) > 0) {
-      const { rows: srows } = await client.query(
-        "select filaments from public.shop_settings where id = 1 for update",
-      );
-      const filaments = srows[0]?.filaments || [];
-      const idx = filaments.findIndex(
-        (f) => typeof f.stock_kg === "number" &&
-          String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
-      );
-      if (idx >= 0) {
-        filamentGrams = variant.grams * quantity;
-        const neededKg = filamentGrams / 1000;
-        if (filaments[idx].stock_kg < neededKg) {
-          await client.query("ROLLBACK");
-          return sendJson(req, res, {
-            error: `Not enough ${filaments[idx].line_name} ${filaments[idx].name} filament: need ${filamentGrams} g, have ${Math.round(filaments[idx].stock_kg * 1000)} g.`,
-          }, 400);
-        }
-        filaments[idx] = {
-          ...filaments[idx],
-          stock_kg: Math.round((filaments[idx].stock_kg - neededKg) * 1000) / 1000,
-        };
-        await client.query(
-          "update public.shop_settings set filaments = $1::jsonb where id = 1",
-          [JSON.stringify(filaments)],
-        );
-        filamentLineId = filaments[idx].line_id;
-        filamentName = filaments[idx].name;
-      }
+      const shop = await listShopFilamentsWithFallback(client);
+      match = shop.find(
+        (f) => f.stock_grams != null
+          && String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
+      ) || null;
     }
+    const filamentGrams = match ? variant.grams * quantity : 0;
 
     const { rows: orows } = await client.query(
-      `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) returning *`,
+      `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
+         unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,
+         fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued','unpaid','pending',$13,$14) returning *`,
       [
         user.id, productId, variantId, variant.product_name, variant.color_name, variant.color_hex,
         variant.price_cents, quantity, variant.price_cents * quantity,
-        filamentLineId, filamentName, filamentGrams,
+        match?.line_id ?? null, match ? (match.color_name || match.name) : null, filamentGrams,
+        (variant.estimated_minutes || 0) * quantity, idempotencyKey,
       ],
     );
+    const order = orows[0];
+
+    let deductedFilament = null;
+    if (match && filamentGrams > 0) {
+      const r = await deductFilamentStock(client, {
+        lineId: match.line_id, name: match.color_name || match.name,
+        grams: filamentGrams, orderId: order.id,
+        actor: { type: "user", id: user.id }, reason: "order",
+      });
+      deductedFilament = r.filament;
+      await syncFilamentMirror(client);
+    }
+    await insertAudit(client, {
+      actorType: "user", actorId: user.id, action: "order.created",
+      entityType: "order", entityId: order.id, after: publicOrder(order),
+      metadata: { actorEmail: user.email, idempotencyKey },
+    });
     await client.query("COMMIT");
-    return sendJson(req, res, { order: publicOrder(orows[0]), debt_cents: await debtForUser(user.id) }, 201);
+    if (deductedFilament) notifyLowFilament(deductedFilament).catch(() => {});
+    return sendJson(req, res, { order: publicOrder(order), debt_cents: await debtForUser(user.id) }, 201);
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
+    if (e.code === "23505" && idempotencyKey) {
+      const existing = await findOrderByIdempotency(user.id, idempotencyKey);
+      if (existing) {
+        return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+      }
+    }
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
     throw e;
   } finally {
     client.release();
@@ -719,11 +1108,19 @@ async function handleCreateOrder(req, res) {
 async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
   const productId = String(body.productId ?? "");
   if (!UUID_RE.test(productId)) return sendJson(req, res, { error: "Pick a product." }, 400);
-  if (!Number.isInteger(quantity) || quantity < 1) {
-    return sendJson(req, res, { error: "Quantity must be 1 or more." }, 400);
-  }
+  if (!validateQuantity(req, res, quantity)) return;
   if (body.parts.length !== 2) {
     return sendJson(req, res, { error: "Choose a filament for both parts." }, 400);
+  }
+  const idempotencyKey = idempotencyKeyFrom(req, body);
+  if (idempotencyKey === "__invalid__") {
+    return sendJson(req, res, { error: "Idempotency key is invalid." }, 400);
+  }
+  if (idempotencyKey) {
+    const existing = await findOrderByIdempotency(user.id, idempotencyKey);
+    if (existing) {
+      return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+    }
   }
 
   const client = await pool.connect();
@@ -735,28 +1132,35 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: "That product doesn't exist." }, 404);
     }
-    if (!product.two_parts) {
+    if (!product.two_parts || product.archived_at) {
       await client.query("ROLLBACK");
-      return sendJson(req, res, { error: "This item isn't made of two parts." }, 400);
+      return sendJson(req, res, { error: product.archived_at ? "That product doesn't exist." : "This item isn't made of two parts." }, product.archived_at ? 404 : 400);
     }
-
-    const { rows: srows } = await client.query(
-      "select filaments from public.shop_settings where id = 1 for update",
-    );
-    const filaments = srows[0]?.filaments || [];
 
     const parts = [];
     for (const raw of body.parts) {
       const lineId = String(raw?.lineId ?? "");
       const colorName = String(raw?.colorName ?? "").trim();
-      const entry = filaments.find(
-        (f) => f.line_id === lineId && String(f.name).toLowerCase() === colorName.toLowerCase(),
-      );
+      let entry = await getShopFilament(client, lineId, colorName, { includeInactive: true }).catch(() => null);
+      if (!entry) {
+        // Legacy JSON fallback (pre-migration safety).
+        const shop = await listShopFilamentsWithFallback(client);
+        const legacy = shop.find(
+          (f) => f.line_id === lineId && String(f.name).toLowerCase() === colorName.toLowerCase(),
+        );
+        entry = legacy ? { ...legacy, color_name: legacy.color_name || legacy.name } : null;
+      }
       if (!entry) {
         await client.query("ROLLBACK");
         return sendJson(req, res, { error: `${colorName || "That filament"} isn't one of the shop filaments.` }, 400);
       }
-      parts.push(entry);
+      parts.push({
+        line_id: entry.line_id,
+        line_name: entry.line_name,
+        name: entry.color_name || entry.name,
+        hex: entry.hex,
+        stock_grams: entry.stock_grams ?? null,
+      });
     }
 
     const allBasic = parts.every((p) => p.line_id === "pla-basic");
@@ -766,47 +1170,82 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
       return sendJson(req, res, { error: "No price set for this combination." }, 400);
     }
 
+    if (!validateOrderTotal(req, res, unitPrice * quantity)) {
+      await client.query("ROLLBACK");
+      return;
+    }
     const partGrams = [product.part1_grams || 0, product.part2_grams || 0];
-    const consumed = [0, 0];
-    let settingsChanged = false;
+    // Pre-check tracked stock for a clear part-specific error.
     for (let i = 0; i < 2; i++) {
-      const entry = parts[i];
-      const idx = filaments.findIndex((f) => f.line_id === entry.line_id && f.name === entry.name);
-      if (idx < 0 || typeof filaments[idx].stock_kg !== "number") continue;
-      const needKg = (partGrams[i] * quantity) / 1000;
-      if (filaments[idx].stock_kg < needKg) {
+      if (parts[i].stock_grams != null && parts[i].stock_grams < partGrams[i] * quantity) {
         await client.query("ROLLBACK");
         return sendJson(req, res, {
-          error: `Not enough ${entry.line_name} ${entry.name} filament for part ${i + 1}: need ${partGrams[i] * quantity} g, have ${Math.round(filaments[idx].stock_kg * 1000)} g.`,
+          error: `Not enough ${parts[i].line_name} ${parts[i].name} filament for part ${i + 1}: need ${partGrams[i] * quantity} g, have ${parts[i].stock_grams} g.`,
         }, 400);
       }
-      filaments[idx] = { ...filaments[idx], stock_kg: Math.round((filaments[idx].stock_kg - needKg) * 1000) / 1000 };
-      consumed[i] = partGrams[i] * quantity;
-      settingsChanged = true;
-    }
-    if (settingsChanged) {
-      await client.query("update public.shop_settings set filaments = $1::jsonb where id = 1", [JSON.stringify(filaments)]);
     }
 
     const { rows: orows } = await client.query(
       `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents,
         filament_line_id, filament_name, filament_grams,
-        part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex, part1_grams, part2_grams)
-       values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19) returning *`,
+        part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex, part1_grams, part2_grams,
+        fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
+       values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,'queued','unpaid','pending',$20,$21) returning *`,
       [
         user.id, productId, product.name,
         `${parts[0].name} + ${parts[1].name}`, parts[0].hex,
         unitPrice, quantity, unitPrice * quantity,
-        parts[0].line_id, parts[0].name, consumed[0] + consumed[1],
+        parts[0].line_id, parts[0].name, 0,
         parts[0].line_id, parts[0].name, parts[0].hex,
         parts[1].line_id, parts[1].name, parts[1].hex,
-        consumed[0], consumed[1],
+        partGrams[0] * quantity, partGrams[1] * quantity,
+        (product.estimated_minutes || 0) * quantity, idempotencyKey,
       ],
     );
+    const order = orows[0];
+    const consumed = [0, 0];
+    const deductedFilaments = [];
+    for (let i = 0; i < 2; i++) {
+      if (!partGrams[i]) continue;
+      try {
+        const r = await deductFilamentStock(client, {
+          lineId: parts[i].line_id, name: parts[i].name,
+          grams: partGrams[i] * quantity, orderId: order.id,
+          actor: { type: "user", id: user.id }, reason: "order",
+        });
+        consumed[i] = r.deducted || 0;
+        if (r.filament) deductedFilaments.push(r.filament);
+      } catch (e) {
+        throw domainError(`Not enough ${parts[i].line_name} ${parts[i].name} filament for part ${i + 1}: need ${partGrams[i] * quantity} g.`);
+      }
+    }
+    if (consumed[0] + consumed[1] !== 0) {
+      await client.query(
+        "update public.orders set filament_grams = $1, part1_grams = $2, part2_grams = $3 where id = $4",
+        [consumed[0] + consumed[1], consumed[0], consumed[1], order.id],
+      );
+      order.filament_grams = consumed[0] + consumed[1];
+      order.part1_grams = consumed[0];
+      order.part2_grams = consumed[1];
+      await syncFilamentMirror(client);
+    }
+    await insertAudit(client, {
+      actorType: "user", actorId: user.id, action: "order.created",
+      entityType: "order", entityId: order.id, after: publicOrder(order),
+      metadata: { actorEmail: user.email, idempotencyKey },
+    });
     await client.query("COMMIT");
-    return sendJson(req, res, { order: publicOrder(orows[0]), debt_cents: await debtForUser(user.id) }, 201);
+    for (const f of deductedFilaments) notifyLowFilament(f).catch(() => {});
+    return sendJson(req, res, { order: publicOrder(order), debt_cents: await debtForUser(user.id) }, 201);
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
+    if (e.code === "23505" && idempotencyKey) {
+      const existing = await findOrderByIdempotency(user.id, idempotencyKey);
+      if (existing) {
+        return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+      }
+    }
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
     throw e;
   } finally {
     client.release();
@@ -840,12 +1279,23 @@ async function handleSetOrderStatus(req, res, orderId) {
   if (!owner) return;
   if (!UUID_RE.test(orderId)) return sendJson(req, res, { error: "Order not found." }, 404);
   const body = await readJson(req);
-  const status = String(body.status ?? "");
-  if (!ORDER_STATUSES.includes(status)) {
-    return sendJson(req, res, { error: "Status must be 'pending', 'paid' or 'cancelled'." }, 400);
+  const target = {};
+  if (body.status !== undefined) {
+    if (!ORDER_STATUSES.includes(String(body.status))) {
+      return sendJson(req, res, { error: "Status must be 'pending', 'paid' or 'cancelled'." }, 400);
+    }
+    target.status = String(body.status);
+  }
+  if (body.fulfilment_status !== undefined) target.fulfilment_status = String(body.fulfilment_status);
+  if (body.fulfilmentStatus !== undefined) target.fulfilment_status = String(body.fulfilmentStatus);
+  if (body.payment_status !== undefined) target.payment_status = String(body.payment_status);
+  if (body.paymentStatus !== undefined) target.payment_status = String(body.paymentStatus);
+  if (!Object.keys(target).length) {
+    return sendJson(req, res, { error: "Send a status, fulfilment_status and/or payment_status." }, 400);
   }
 
   const client = await pool.connect();
+  let result;
   try {
     await client.query("BEGIN");
     const { rows } = await client.query("select * from public.orders where id = $1 for update", [orderId]);
@@ -854,81 +1304,27 @@ async function handleSetOrderStatus(req, res, orderId) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: "Order not found." }, 404);
     }
-    if (order.status === "cancelled") {
-      await client.query("ROLLBACK");
-      return sendJson(req, res, { error: "Cancelled orders can't be changed." }, 400);
-    }
-    if (status === "cancelled" && order.variant_id) {
-      await client.query(
-        "update public.product_variants set stock = stock + $1 where id = $2",
-        [order.quantity, order.variant_id],
-      );
-    }
-    if (status === "cancelled" && (order.filament_grams || 0) > 0 && order.filament_line_id && !order.part1_line_id) {
-      const { rows: srows } = await client.query(
-        "select filaments from public.shop_settings where id = 1 for update",
-      );
-      const filaments = srows[0]?.filaments || [];
-      const idx = filaments.findIndex(
-        (f) => f.line_id === order.filament_line_id && f.name === order.filament_name && typeof f.stock_kg === "number",
-      );
-      if (idx >= 0) {
-        filaments[idx] = {
-          ...filaments[idx],
-          stock_kg: Math.round((filaments[idx].stock_kg + order.filament_grams / 1000) * 1000) / 1000,
-        };
-        await client.query(
-          "update public.shop_settings set filaments = $1::jsonb where id = 1",
-          [JSON.stringify(filaments)],
-        );
-      }
-    }
-    if (status === "cancelled" && order.part1_line_id) {
-      const { rows: srows } = await client.query(
-        "select filaments from public.shop_settings where id = 1 for update",
-      );
-      const filaments = srows[0]?.filaments || [];
-      let changed = false;
-      const partsRefund = [
-        { lineId: order.part1_line_id, name: order.part1_name, grams: order.part1_grams || 0 },
-        { lineId: order.part2_line_id, name: order.part2_name, grams: order.part2_grams || 0 },
-      ];
-      for (const part of partsRefund) {
-        if (!part.grams || !part.lineId) continue;
-        const idx = filaments.findIndex(
-          (f) => f.line_id === part.lineId && f.name === part.name && typeof f.stock_kg === "number",
-        );
-        if (idx >= 0) {
-          filaments[idx] = {
-            ...filaments[idx],
-            stock_kg: Math.round((filaments[idx].stock_kg + part.grams / 1000) * 1000) / 1000,
-          };
-          changed = true;
-        }
-      }
-      if (changed) {
-        await client.query(
-          "update public.shop_settings set filaments = $1::jsonb where id = 1",
-          [JSON.stringify(filaments)],
-        );
-      }
-    }
-    const { rows: updated } = await client.query(
-      "update public.orders set status = $1 where id = $2 returning *",
-      [status, orderId],
-    );
+    result = await transitionOrder(client, order, target, {
+      type: "user", id: owner.id,
+    });
     await client.query("COMMIT");
-    const { rows: withEmail } = await pool.query(
-      "select o.*, u.email as buyer_email from public.orders o join public.users u on u.id = o.user_id where o.id = $1",
-      [orderId],
-    );
-    return sendJson(req, res, { order: publicOrder(withEmail[0] || updated[0]) });
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
     throw e;
   } finally {
     client.release();
   }
+
+  const { rows: withEmail } = await pool.query(
+    "select o.*, u.email as buyer_email from public.orders o join public.users u on u.id = o.user_id where o.id = $1",
+    [orderId],
+  );
+  const updated = withEmail[0] || result.order;
+  if (result.becameReady) {
+    notifyOrderReady({ order: result.order, buyerEmail: updated.buyer_email }).catch(() => {});
+  }
+  return sendJson(req, res, { order: publicOrder(updated) });
 }
 
 async function handleGetProductFile(req, res, productId) {
@@ -938,17 +1334,29 @@ async function handleGetProductFile(req, res, productId) {
     return sendJson(req, res, { error: "Item not found." }, 404);
   }
   const { rows } = await pool.query(
-    "select file_name, file_format, file_data from public.product_files where product_id = $1",
+    "select file_name, file_format, file_data, file_sha256, file_size_bytes from public.product_files where product_id = $1",
     [productId],
   );
   const file = rows[0];
   if (!file) return sendJson(req, res, { error: "This item has no model file." }, 404);
   const type = file.file_format === "3mf" ? "model/3mf" : "model/stl";
-  res.writeHead(200, {
+  const hash = file.file_sha256 || sha256Hex(file.file_data);
+  const etag = `"${hash}"`;
+  const headers = {
+    ...corsHeaders(req),
+    ...securityHeaders(req),
     "Content-Type": type,
-    "Content-Length": file.file_data.length,
+    "Content-Length": file.file_size_bytes ?? file.file_data.length,
     "Content-Disposition": `inline; filename*=UTF-8''${encodeURIComponent(file.file_name)}`,
-  });
+    ETag: etag,
+    "Cache-Control": "public, max-age=86400, immutable",
+  };
+  const ifNoneMatch = String(req.headers["if-none-match"] || "");
+  if (ifNoneMatch && ifNoneMatch.split(",").map((s) => s.trim()).includes(etag)) {
+    res.writeHead(304, headers);
+    return res.end();
+  }
+  res.writeHead(200, headers);
   return res.end(file.file_data);
 }
 
@@ -968,8 +1376,8 @@ for (const line of FILAMENT_LINES) {
 }
 
 async function handleGetShopFilaments(req, res) {
-  const { rows } = await pool.query("select filaments from public.shop_settings where id = 1");
-  return sendJson(req, res, { filaments: rows[0]?.filaments ?? [] });
+  const filaments = await listShopFilamentsWithFallback(pool);
+  return sendJson(req, res, { filaments });
 }
 
 async function handleSetShopFilaments(req, res) {
@@ -992,24 +1400,56 @@ async function handleSetShopFilaments(req, res) {
     const key = `${found.line_id}:${found.name.toLowerCase()}`;
     if (!seen.has(key)) {
       seen.add(key);
-      let stockKg = entry?.stock_kg ?? entry?.stockKg ?? null;
-      if (stockKg !== null && stockKg !== "") {
-        stockKg = Number(stockKg);
+      let stockGrams = null;
+      let stockKg = null;
+      const gramsRaw = entry?.stock_grams ?? entry?.stockGrams ?? null;
+      const kgRaw = entry?.stock_kg ?? entry?.stockKg ?? null;
+      if (gramsRaw !== null && gramsRaw !== "") {
+        stockGrams = Number(gramsRaw);
+        if (!Number.isFinite(stockGrams) || stockGrams < 0) {
+          return sendJson(req, res, { error: `Stock for ${found.name} must be grams (0 or more).` }, 400);
+        }
+        stockGrams = Math.round(stockGrams);
+        stockKg = stockGrams / 1000;
+      } else if (kgRaw !== null && kgRaw !== "") {
+        stockKg = Number(kgRaw);
         if (!Number.isFinite(stockKg) || stockKg < 0) {
           return sendJson(req, res, { error: `Stock for ${found.name} must be kg (0 or more).` }, 400);
         }
         stockKg = Math.round(stockKg * 1000) / 1000;
-      } else {
-        stockKg = null;
+        stockGrams = Math.round(stockKg * 1000);
       }
-      picked.push({ ...found, stock_kg: stockKg });
+      let lowStockGrams = entry?.low_stock_grams ?? entry?.lowStockGrams ?? null;
+      if (lowStockGrams !== null && lowStockGrams !== "") {
+        lowStockGrams = Number(lowStockGrams);
+        if (!Number.isFinite(lowStockGrams) || lowStockGrams < 0) {
+          return sendJson(req, res, { error: `Low-stock threshold for ${found.name} must be grams (0 or more).` }, 400);
+        }
+        lowStockGrams = Math.round(lowStockGrams);
+      } else {
+        lowStockGrams = null;
+      }
+      picked.push({ ...found, stock_kg: stockKg, stock_grams: stockGrams, low_stock_grams: lowStockGrams });
     }
   }
-  const { rows } = await pool.query(
-    "update public.shop_settings set filaments = $1::jsonb where id = 1 returning filaments",
-    [JSON.stringify(picked)],
-  );
-  return sendJson(req, res, { filaments: rows[0].filaments });
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const filaments = await upsertShopFilaments(client, picked, { type: "user", id: owner.id });
+    await insertAudit(client, {
+      actorType: "user", actorId: owner.id, action: "shop_filaments.replaced",
+      entityType: "shop_filaments", entityId: "shop", after: { count: filaments.length },
+      metadata: { actorEmail: owner.email },
+    });
+    await client.query("COMMIT");
+    return sendJson(req, res, { filaments });
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 /* ---- add shop filament by URL, verified twice: live store page + catalogue ---- */
@@ -1152,90 +1592,560 @@ const LINE_NAME_BY_ID = new Map(FILAMENT_LINES.map((l) => [l.id, l.name]));
 async function handlePrintQueue(req, res) {
   const owner = await requireOwner(req, res);
   if (!owner) return;
-  const { rows } = await pool.query(
-    `select o.*, u.email as buyer_email,
-            p.grams as product_grams, p.part1_grams, p.part2_grams, p.two_parts
-     from public.orders o
-     join public.users u on u.id = o.user_id
-     left join public.products p on p.id = o.product_id
-     where o.status in ('pending', 'paid')
-     order by o.created_at asc`,
+  const queue = await buildPrintQueueDomain(pool);
+  return sendJson(req, res, queue);
+}
+
+/* ---------------- cart (logged-in users; checkout creates orders) ---------------- */
+
+async function getOrCreateCart(client, userId) {
+  const { rows } = await client.query(
+    `insert into public.carts (user_id) values ($1)
+     on conflict (user_id) do update set updated_at = now() returning *`,
+    [userId],
   );
-  const { rows: srows } = await pool.query("select filaments from public.shop_settings where id = 1");
-  const shopFilaments = srows[0]?.filaments || [];
+  return rows[0];
+}
 
-  const groups = new Map();
-  const addItem = (key, lineId, lineName, colorName, colorHex, item) => {
-    if (!groups.has(key)) {
-      groups.set(key, {
-        key,
-        line_id: lineId ?? null,
-        line_name: lineName ?? null,
-        color_name: colorName,
-        color_hex: colorHex ?? null,
-        total_grams: 0,
-        items: [],
-      });
-    }
-    const g = groups.get(key);
-    g.total_grams += item.grams;
-    g.items.push(item);
+function publicCartItem(row) {
+  const twoPart = row.kind === "two_part";
+  const unit = row.unit_price_cents ?? null;
+  return {
+    id: row.id,
+    product_id: row.product_id,
+    product_name: row.product_name,
+    variant_id: row.variant_id ?? null,
+    kind: row.kind,
+    quantity: row.quantity,
+    unit_price_cents: unit,
+    line_total_cents: unit == null ? null : unit * row.quantity,
+    estimated_minutes: (row.estimated_minutes || 0) * row.quantity,
+    unavailable: !!row.unavailable,
+    color_name: row.variant_color_name ?? null,
+    color_hex: row.variant_color_hex ?? null,
+    part1_line_id: row.part1_line_id ?? null,
+    part1_name: row.part1_name ?? null,
+    part1_hex: row.part1_hex ?? null,
+    part2_line_id: row.part2_line_id ?? null,
+    part2_name: row.part2_name ?? null,
+    part2_hex: row.part2_hex ?? null,
+    created_at: row.created_at,
   };
+}
 
-  for (const o of rows) {
-    const baseItem = {
-      order_id: o.id,
-      product_name: o.product_name,
-      quantity: o.quantity,
-      status: o.status,
-      buyer_email: o.buyer_email,
-      created_at: o.created_at,
-    };
-    if (o.part1_line_id || o.part2_line_id) {
-      const parts = [
-        { lineId: o.part1_line_id, name: o.part1_name, hex: o.part1_hex, grams: (o.part1_grams || 0) * o.quantity, label: "Part 1" },
-        { lineId: o.part2_line_id, name: o.part2_name, hex: o.part2_hex, grams: (o.part2_grams || 0) * o.quantity, label: "Part 2" },
-      ];
-      for (const part of parts) {
-        if (!part.lineId) continue;
-        addItem(
-          `${part.lineId}:${String(part.name).toLowerCase()}`,
-          part.lineId,
-          LINE_NAME_BY_ID.get(part.lineId) || part.lineId,
-          part.name,
-          part.hex,
-          { ...baseItem, part: part.label, grams: part.grams },
-        );
-      }
+async function loadCartItems(client, cartId) {
+  const { rows } = await client.query(
+    `select ci.*, p.name as product_name, p.price_cents, p.price_other_cents,
+            p.two_parts as product_two_parts, p.estimated_minutes,
+            p.archived_at as product_archived_at,
+            v.color_name as variant_color_name, v.color_hex as variant_color_hex,
+            v.stock as variant_stock, v.archived_at as variant_archived_at
+     from public.cart_items ci
+     join public.products p on p.id = ci.product_id
+     left join public.product_variants v on v.id = ci.variant_id
+     where ci.cart_id = $1
+     order by ci.created_at asc`,
+    [cartId],
+  );
+  return rows.map((row) => {
+    let unit = null;
+    if (row.kind === "two_part") {
+      const allBasic = row.part1_line_id === "pla-basic" && row.part2_line_id === "pla-basic";
+      unit = allBasic ? row.price_cents : row.price_other_cents;
     } else {
-      const grams = o.filament_grams > 0 ? o.filament_grams : (o.product_grams || 0) * o.quantity;
-      let lineId = o.filament_line_id || null;
-      let lineName = lineId ? LINE_NAME_BY_ID.get(lineId) || lineId : null;
-      let hex = o.color_hex;
-      if (!lineId) {
-        const match = shopFilaments.find((f) => String(f.name).toLowerCase() === String(o.color_name).toLowerCase());
-        if (match) {
-          lineId = match.line_id;
-          lineName = match.line_name;
-          hex = match.hex;
-        }
-      }
-      addItem(
-        lineId ? `${lineId}:${String(o.color_name).toLowerCase()}` : `color:${String(o.color_name).toLowerCase()}`,
-        lineId,
-        lineName,
-        o.color_name,
-        hex,
-        { ...baseItem, part: null, grams },
+      unit = row.price_cents;
+    }
+    const unavailable = !!row.product_archived_at
+      || (row.kind === "single" && (!row.variant_id || !!row.variant_archived_at))
+      || unit === null || unit === undefined;
+    return { ...row, unit_price_cents: unit, unavailable };
+  });
+}
+
+async function buildCartPayload(client, userId) {
+  const cart = await getOrCreateCart(client, userId);
+  const rows = await loadCartItems(client, cart.id);
+  const items = rows.map(publicCartItem);
+  return {
+    cart: {
+      id: cart.id,
+      items,
+      item_count: items.reduce((s, i) => s + i.quantity, 0),
+      total_cents: items.reduce((s, i) => s + (i.line_total_cents || 0), 0),
+      unavailable_count: items.filter((i) => i.unavailable).length,
+    },
+  };
+}
+
+async function resolveCartShopFilament(client, lineId, colorName) {
+  let entry = await getShopFilament(client, lineId, colorName).catch(() => null);
+  if (entry) {
+    return {
+      line_id: entry.line_id, line_name: entry.line_name,
+      name: entry.color_name, hex: entry.hex, stock_grams: entry.stock_grams ?? null,
+    };
+  }
+  const shop = await listShopFilamentsWithFallback(client);
+  const legacy = shop.find(
+    (f) => f.line_id === lineId && String(f.name).toLowerCase() === String(colorName).trim().toLowerCase(),
+  );
+  return legacy ? { ...legacy, name: legacy.color_name || legacy.name } : null;
+}
+
+function assertFilamentAvailable(parts, partGrams, quantity) {
+  for (let i = 0; i < parts.length; i++) {
+    const need = (partGrams[i] || 0) * quantity;
+    if (need > 0 && parts[i].stock_grams != null && parts[i].stock_grams < need) {
+      throw domainError(
+        `Not enough ${parts[i].line_name} ${parts[i].name} filament for part ${i + 1}: need ${need} g, have ${parts[i].stock_grams} g.`,
       );
     }
   }
+}
 
-  const sorted = [...groups.values()].sort((a, b) => b.total_grams - a.total_grams);
+async function handleGetCart(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to view your cart." }, 401);
+  return sendJson(req, res, await buildCartPayload(pool, user.id));
+}
+
+async function handleAddCartItem(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to add items to your cart." }, 401);
+  const body = await readJson(req);
+  const quantity = Number(body.quantity ?? 1);
+  if (!validateQuantity(req, res, quantity)) return;
+  const productId = String(body.productId ?? "");
+  if (!UUID_RE.test(productId)) return sendJson(req, res, { error: "Pick a product." }, 400);
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const cart = await getOrCreateCart(client, user.id);
+    await client.query("select * from public.carts where id = $1 for update", [cart.id]);
+    const { rows: prows } = await client.query(
+      "select * from public.products where id = $1 for update", [productId],
+    );
+    const product = prows[0];
+    if (!product || product.archived_at) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "That product doesn't exist." }, 404);
+    }
+
+    if (Array.isArray(body.parts)) {
+      if (!product.two_parts) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: "This item isn't made of two parts." }, 400);
+      }
+      if (body.parts.length !== 2) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: "Choose a filament for both parts." }, 400);
+      }
+      const parts = [];
+      for (const raw of body.parts) {
+        const lineId = String(raw?.lineId ?? "");
+        const colorName = String(raw?.colorName ?? "").trim();
+        const entry = await resolveCartShopFilament(client, lineId, colorName);
+        if (!entry) {
+          await client.query("ROLLBACK");
+          return sendJson(req, res, { error: `${colorName || "That filament"} isn't one of the shop filaments.` }, 400);
+        }
+        parts.push(entry);
+      }
+      const allBasic = parts.every((p) => p.line_id === "pla-basic");
+      if (!allBasic && (product.price_other_cents === null || product.price_other_cents === undefined)) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: "No price set for this combination." }, 400);
+      }
+      const { rows: existingRows } = await client.query(
+        `select * from public.cart_items where cart_id = $1 and product_id = $2 and kind = 'two_part'
+           and part1_line_id = $3 and lower(part1_name) = lower($4)
+           and part2_line_id = $5 and lower(part2_name) = lower($6) for update`,
+        [cart.id, productId, parts[0].line_id, parts[0].name, parts[1].line_id, parts[1].name],
+      );
+      const resultingQty = (existingRows[0]?.quantity || 0) + quantity;
+      if (resultingQty > MAX_QUANTITY_PER_ORDER) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: `Quantity is limited to ${MAX_QUANTITY_PER_ORDER} per order.` }, 400);
+      }
+      assertFilamentAvailable(parts, [product.part1_grams || 0, product.part2_grams || 0], resultingQty);
+
+      let item;
+      if (existingRows[0]) {
+        const { rows } = await client.query(
+          "update public.cart_items set quantity = $1 where id = $2 returning *",
+          [resultingQty, existingRows[0].id],
+        );
+        item = rows[0];
+      } else {
+        const { rows } = await client.query(
+          `insert into public.cart_items (cart_id, product_id, variant_id, kind, quantity,
+             part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex)
+           values ($1,$2,null,'two_part',$3,$4,$5,$6,$7,$8,$9) returning *`,
+          [cart.id, productId, resultingQty, parts[0].line_id, parts[0].name, parts[0].hex,
+           parts[1].line_id, parts[1].name, parts[1].hex],
+        );
+        item = rows[0];
+      }
+      await insertAudit(client, {
+        actorType: "user", actorId: user.id, action: "cart.item_added",
+        entityType: "cart_item", entityId: item.id, after: item,
+        metadata: { actorEmail: user.email },
+      });
+      await client.query("COMMIT");
+      const payload = await buildCartPayload(pool, user.id);
+      return sendJson(req, res, { ...payload, item: payload.cart.items.find((i) => i.id === item.id) || null }, 201);
+    }
+
+    const variantId = String(body.variantId ?? "");
+    if (!UUID_RE.test(variantId)) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Pick a colour variant." }, 400);
+    }
+    if (product.two_parts) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "This item is ordered by choosing a filament per part." }, 400);
+    }
+    const { rows: vrows } = await client.query(
+      "select * from public.product_variants where id = $1 and product_id = $2 for update",
+      [variantId, productId],
+    );
+    const variant = vrows[0];
+    if (!variant || variant.archived_at) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "That variant doesn't exist for this product." }, 400);
+    }
+    const { rows: existingRows } = await client.query(
+      "select * from public.cart_items where cart_id = $1 and product_id = $2 and variant_id = $3 and kind = 'single' for update",
+      [cart.id, productId, variantId],
+    );
+    const resultingQty = (existingRows[0]?.quantity || 0) + quantity;
+    if (resultingQty > MAX_QUANTITY_PER_ORDER) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: `Quantity is limited to ${MAX_QUANTITY_PER_ORDER} per order.` }, 400);
+    }
+    if (variant.stock < resultingQty) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
+    }
+
+    let item;
+    if (existingRows[0]) {
+      const { rows } = await client.query(
+        "update public.cart_items set quantity = $1 where id = $2 returning *",
+        [resultingQty, existingRows[0].id],
+      );
+      item = rows[0];
+    } else {
+      const { rows } = await client.query(
+        `insert into public.cart_items (cart_id, product_id, variant_id, kind, quantity)
+         values ($1,$2,$3,'single',$4) returning *`,
+        [cart.id, productId, variantId, resultingQty],
+      );
+      item = rows[0];
+    }
+    await insertAudit(client, {
+      actorType: "user", actorId: user.id, action: "cart.item_added",
+      entityType: "cart_item", entityId: item.id, after: item,
+      metadata: { actorEmail: user.email },
+    });
+    await client.query("COMMIT");
+    const payload = await buildCartPayload(pool, user.id);
+    return sendJson(req, res, { ...payload, item: payload.cart.items.find((i) => i.id === item.id) || null }, 201);
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function handlePatchCartItem(req, res, itemId) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to edit your cart." }, 401);
+  if (!UUID_RE.test(itemId)) return sendJson(req, res, { error: "Cart item not found." }, 404);
+  const body = await readJson(req);
+  const quantity = Number(body.quantity ?? 1);
+  if (!Number.isInteger(quantity) || quantity < 0 || quantity > MAX_QUANTITY_PER_ORDER) {
+    return sendJson(req, res, { error: `Quantity must be 0–${MAX_QUANTITY_PER_ORDER}.` }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const cart = await getOrCreateCart(client, user.id);
+    const { rows } = await client.query(
+      "select ci.* from public.cart_items ci join public.carts c on c.id = ci.cart_id where ci.id = $1 and c.user_id = $2 for update of ci",
+      [itemId, user.id],
+    );
+    const item = rows[0];
+    if (!item) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Cart item not found." }, 404);
+    }
+    if (quantity === 0) {
+      await client.query("delete from public.cart_items where id = $1", [itemId]);
+    } else {
+      const { rows: prows } = await client.query("select * from public.products where id = $1", [item.product_id]);
+      const product = prows[0];
+      if (item.kind === "single" && item.variant_id) {
+        const { rows: vrows } = await client.query(
+          "select stock from public.product_variants where id = $1", [item.variant_id],
+        );
+        if (vrows[0] && vrows[0].stock < quantity) {
+          await client.query("ROLLBACK");
+          return sendJson(req, res, { error: `Only ${vrows[0].stock} in stock.` }, 400);
+        }
+      }
+      if (item.kind === "two_part" && product) {
+        const parts = [
+          await resolveCartShopFilament(client, item.part1_line_id, item.part1_name),
+          await resolveCartShopFilament(client, item.part2_line_id, item.part2_name),
+        ].filter(Boolean);
+        assertFilamentAvailable(parts, [product.part1_grams || 0, product.part2_grams || 0], quantity);
+      }
+      await client.query("update public.cart_items set quantity = $1 where id = $2", [quantity, itemId]);
+    }
+    void cart;
+    await client.query("COMMIT");
+    return sendJson(req, res, await buildCartPayload(pool, user.id));
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
+    throw e;
+  } finally {
+    client.release();
+  }
+}
+
+async function handleDeleteCartItem(req, res, itemId) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to edit your cart." }, 401);
+  if (!UUID_RE.test(itemId)) return sendJson(req, res, { error: "Cart item not found." }, 404);
+  const { rows } = await pool.query(
+    `delete from public.cart_items ci using public.carts c
+     where ci.cart_id = c.id and ci.id = $1 and c.user_id = $2 returning ci.id`,
+    [itemId, user.id],
+  );
+  if (!rows[0]) return sendJson(req, res, { error: "Cart item not found." }, 404);
+  return sendJson(req, res, await buildCartPayload(pool, user.id));
+}
+
+async function handleClearCart(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to edit your cart." }, 401);
+  await pool.query(
+    "delete from public.cart_items ci using public.carts c where ci.cart_id = c.id and c.user_id = $1",
+    [user.id],
+  );
+  return sendJson(req, res, await buildCartPayload(pool, user.id));
+}
+
+async function findOrdersByCheckoutKey(userId, key) {
+  if (!key || key === "__invalid__") return [];
+  const { rows } = await pool.query(
+    "select * from public.orders where user_id = $1 and (idempotency_key = $2 or idempotency_key like $2 || ':%') order by created_at asc",
+    [userId, key.replace(/%/g, "\\%")],
+  );
+  return rows;
+}
+
+async function handleCheckoutCart(req, res) {
+  const user = await getSessionUser(req);
+  if (!user) return sendJson(req, res, { error: "Log in to check out." }, 401);
+  if (!(await enforceRateLimit(req, res, { scope: "checkout", keyParts: [user.id], limit: 20, windowMs: HOUR_MS }))) return;
+  const body = await readJson(req).catch(() => ({}));
+  const idempotencyKey = idempotencyKeyFrom(req, body);
+  if (idempotencyKey === "__invalid__") {
+    return sendJson(req, res, { error: "Idempotency key is invalid." }, 400);
+  }
+  if (idempotencyKey) {
+    const replay = await findOrdersByCheckoutKey(user.id, idempotencyKey);
+    if (replay.length) {
+      const payload = await buildCartPayload(pool, user.id);
+      return sendJson(req, res, {
+        ...payload, orders: replay.map(publicOrder),
+        total_cents: replay.reduce((s, o) => s + o.total_cents, 0),
+        debt_cents: await debtForUser(user.id), idempotent_replay: true,
+      }, 200);
+    }
+  }
+
+  const client = await pool.connect();
+  const createdOrders = [];
+  const lowFilaments = [];
+  try {
+    await client.query("BEGIN");
+    const cart = await getOrCreateCart(client, user.id);
+    await client.query("select * from public.carts where id = $1 for update", [cart.id]);
+    const rawItems = (await loadCartItems(client, cart.id)).filter((i) => i.product_id);
+    const { rows: itemRows } = await client.query(
+      "select * from public.cart_items where cart_id = $1 order by created_at asc for update", [cart.id],
+    );
+    if (!itemRows.length) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Your cart is empty." }, 400);
+    }
+    if (rawItems.some((i) => i.unavailable)) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "Some cart items are no longer available — remove them and try again." }, 400);
+    }
+    const totalCents = rawItems.reduce((s, i) => s + (i.unit_price_cents || 0) * i.quantity, 0);
+    if (totalCents > MAX_ORDER_TOTAL_CENTS) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: "That order total is too large." }, 400);
+    }
+
+    for (let idx = 0; idx < itemRows.length; idx++) {
+      const item = itemRows[idx];
+      const quantity = item.quantity;
+      const orderKey = idempotencyKey ? `${idempotencyKey}:${item.id}`.slice(0, 128) : null;
+
+      if (item.kind === "two_part") {
+        const { rows: prows } = await client.query(
+          "select * from public.products where id = $1 for update", [item.product_id],
+        );
+        const product = prows[0];
+        if (!product || product.archived_at || !product.two_parts) {
+          throw domainError("A cart item is no longer available.");
+        }
+        const parts = [];
+        for (const [lineId, name] of [[item.part1_line_id, item.part1_name], [item.part2_line_id, item.part2_name]]) {
+          const entry = await resolveCartShopFilament(client, lineId, name);
+          if (!entry) throw domainError(`${name || "A filament"} isn't one of the shop filaments.`);
+          parts.push(entry);
+        }
+        const allBasic = parts.every((p) => p.line_id === "pla-basic");
+        const unitPrice = allBasic ? product.price_cents : product.price_other_cents;
+        if (unitPrice === null || unitPrice === undefined) throw domainError("No price set for this combination.");
+        const partGrams = [product.part1_grams || 0, product.part2_grams || 0];
+        assertFilamentAvailable(parts, partGrams, quantity);
+
+        const { rows: orows } = await client.query(
+          `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
+             unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,
+             part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex, part1_grams, part2_grams,
+             fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
+           values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,$12,$13,$14,$15,$16,$17,$18,
+             'queued','unpaid','pending',$19,$20) returning *`,
+          [user.id, product.id, product.name, `${parts[0].name} + ${parts[1].name}`, parts[0].hex,
+           unitPrice, quantity, unitPrice * quantity, parts[0].line_id, parts[0].name,
+           parts[0].line_id, parts[0].name, parts[0].hex,
+           parts[1].line_id, parts[1].name, parts[1].hex,
+           partGrams[0] * quantity, partGrams[1] * quantity,
+           (product.estimated_minutes || 0) * quantity, orderKey],
+        );
+        const order = orows[0];
+        const consumed = [0, 0];
+        for (let i = 0; i < 2; i++) {
+          if (!partGrams[i]) continue;
+          const r = await deductFilamentStock(client, {
+            lineId: parts[i].line_id, name: parts[i].name, grams: partGrams[i] * quantity,
+            orderId: order.id, actor: { type: "user", id: user.id }, reason: "order",
+          });
+          consumed[i] = r.deducted || 0;
+          if (r.filament) lowFilaments.push(r.filament);
+        }
+        if (consumed[0] + consumed[1] !== 0) {
+          await client.query(
+            "update public.orders set filament_grams = $1, part1_grams = $2, part2_grams = $3 where id = $4",
+            [consumed[0] + consumed[1], consumed[0], consumed[1], order.id],
+          );
+          order.filament_grams = consumed[0] + consumed[1];
+          order.part1_grams = consumed[0];
+          order.part2_grams = consumed[1];
+        }
+        await insertAudit(client, {
+          actorType: "user", actorId: user.id, action: "order.created",
+          entityType: "order", entityId: order.id, after: publicOrder(order),
+          metadata: { actorEmail: user.email, via: "cart_checkout", idempotencyKey },
+        });
+        createdOrders.push(order);
+      } else {
+        const { rows: vrows } = await client.query(
+          `select p.name as product_name, p.price_cents, p.grams, p.estimated_minutes,
+                  v.id as variant_id, v.color_name, v.color_hex, v.stock, v.archived_at as variant_archived_at,
+                  p.archived_at as product_archived_at
+           from public.product_variants v join public.products p on p.id = v.product_id
+           where v.id = $1 and v.product_id = $2 for update of v`,
+          [item.variant_id, item.product_id],
+        );
+        const variant = vrows[0];
+        if (!variant || variant.product_archived_at || variant.variant_archived_at) {
+          throw domainError("A cart item is no longer available.");
+        }
+        if (variant.stock < quantity) {
+          throw domainError(`Only ${variant.stock} in stock for ${variant.color_name}.`);
+        }
+        await client.query(
+          "update public.product_variants set stock = stock - $1 where id = $2",
+          [quantity, item.variant_id],
+        );
+        let match = null;
+        if ((variant.grams || 0) > 0) {
+          const shop = await listShopFilamentsWithFallback(client);
+          match = shop.find(
+            (f) => f.stock_grams != null
+              && String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
+          ) || null;
+        }
+        const filamentGrams = match ? variant.grams * quantity : 0;
+        const { rows: orows } = await client.query(
+          `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
+             unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,
+             fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued','unpaid','pending',$13,$14) returning *`,
+          [user.id, item.product_id, item.variant_id, variant.product_name, variant.color_name, variant.color_hex,
+           variant.price_cents, quantity, variant.price_cents * quantity,
+           match?.line_id ?? null, match ? (match.color_name || match.name) : null, filamentGrams,
+           (variant.estimated_minutes || 0) * quantity, orderKey],
+        );
+        const order = orows[0];
+        if (match && filamentGrams > 0) {
+          const r = await deductFilamentStock(client, {
+            lineId: match.line_id, name: match.color_name || match.name, grams: filamentGrams,
+            orderId: order.id, actor: { type: "user", id: user.id }, reason: "order",
+          });
+          if (r.filament) lowFilaments.push(r.filament);
+        }
+        await insertAudit(client, {
+          actorType: "user", actorId: user.id, action: "order.created",
+          entityType: "order", entityId: order.id, after: publicOrder(order),
+          metadata: { actorEmail: user.email, via: "cart_checkout", idempotencyKey },
+        });
+        createdOrders.push(order);
+      }
+    }
+
+    await client.query("delete from public.cart_items where cart_id = $1", [cart.id]);
+    if (lowFilaments.length) await syncFilamentMirror(client);
+    await client.query("COMMIT");
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (e.code === "23505" && idempotencyKey) {
+      const replay = await findOrdersByCheckoutKey(user.id, idempotencyKey);
+      if (replay.length) {
+        return sendJson(req, res, {
+          orders: replay.map(publicOrder), total_cents: replay.reduce((s, o) => s + o.total_cents, 0),
+          debt_cents: await debtForUser(user.id), idempotent_replay: true,
+        }, 200);
+      }
+    }
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
+    throw e;
+  } finally {
+    client.release();
+  }
+
+  for (const f of lowFilaments) notifyLowFilament(f).catch(() => {});
+  const payload = await buildCartPayload(pool, user.id);
   return sendJson(req, res, {
-    groups: sorted,
-    total_grams: sorted.reduce((s, g) => s + g.total_grams, 0),
-  });
+    ...payload,
+    orders: createdOrders.map(publicOrder),
+    total_cents: createdOrders.reduce((s, o) => s + o.total_cents, 0),
+    debt_cents: await debtForUser(user.id),
+  }, 201);
 }
 
 async function handleLogout(req, res) {
@@ -1265,6 +2175,11 @@ const apiRoutes = {
   "GET /api/shop-filaments": handleGetShopFilaments,
   "PUT /api/shop-filaments": handleSetShopFilaments,
   "POST /api/shop-filaments/resolve": handleResolveShopFilament,
+  "GET /api/audit-logs": handleListAuditLogs,
+  "GET /api/cart": handleGetCart,
+  "POST /api/cart/items": handleAddCartItem,
+  "POST /api/cart/checkout": handleCheckoutCart,
+  "DELETE /api/cart": handleClearCart,
 };
 
 /* ---------------- static site ---------------- */
@@ -1285,13 +2200,33 @@ function serveStatic(req, res, pathname) {
   const entry = STATIC_FILES.get(pathname);
   if (!entry) return false;
   const [file, type] = entry;
-  fs.readFile(path.join(ROOT, file), (err, data) => {
-    if (err) {
-      res.writeHead(404, { "Content-Type": "text/plain" });
+  const fullPath = path.join(ROOT, file);
+  fs.stat(fullPath, (statErr, stat) => {
+    if (statErr) {
+      res.writeHead(404, { ...securityHeaders(req), "Content-Type": "text/plain" });
       return res.end("Not found");
     }
-    res.writeHead(200, { "Content-Type": type, "Cache-Control": "no-cache" });
-    res.end(data);
+    const etag = `"${stat.size.toString(16)}-${Math.round(stat.mtimeMs).toString(16)}"`;
+    const headers = {
+      ...corsHeaders(req),
+      ...securityHeaders(req),
+      "Content-Type": type,
+      "Cache-Control": "no-cache",
+      ETag: etag,
+      "Last-Modified": stat.mtime.toUTCString(),
+    };
+    if (String(req.headers["if-none-match"] || "") === etag) {
+      res.writeHead(304, headers);
+      return res.end();
+    }
+    fs.readFile(fullPath, (err, data) => {
+      if (err) {
+        res.writeHead(404, { ...securityHeaders(req), "Content-Type": "text/plain" });
+        return res.end("Not found");
+      }
+      res.writeHead(200, headers);
+      res.end(data);
+    });
   });
   return true;
 }
@@ -1306,7 +2241,19 @@ const server = http.createServer(async (req, res) => {
     res.writeHead(204, corsHeaders(req));
     return res.end();
   }
-  if (route === "GET /api/health") return sendJson(req, res, { ok: true });
+  if (route === "GET /api/health") {
+    return sendJson(req, res, { ok: true, version: SERVICE_VERSION });
+  }
+  if (route === "GET /api/ready") {
+    if (!pool) return sendJson(req, res, { ok: false, version: SERVICE_VERSION, database: "missing" }, 503);
+    try {
+      await pool.query("select 1");
+      return sendJson(req, res, { ok: true, version: SERVICE_VERSION, database: "ok" });
+    } catch (e) {
+      console.error("readiness check failed", e);
+      return sendJson(req, res, { ok: false, version: SERVICE_VERSION, database: "error" }, 503);
+    }
+  }
 
   const fileMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/file$/);
   if (req.method === "GET" && fileMatch) {
@@ -1324,6 +2271,42 @@ const server = http.createServer(async (req, res) => {
     if (!(await requireDb(req, res))) return;
     try {
       return await handleSetOrderStatus(req, res, decodeURIComponent(orderMatch[1]));
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
+
+  const variantMatch = url.pathname.match(/^\/api\/products\/([^/]+)\/variants\/([^/]+)$/);
+  if (req.method === "PATCH" && variantMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handlePatchVariant(req, res, decodeURIComponent(variantMatch[1]), decodeURIComponent(variantMatch[2]));
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
+
+  const productMatch = url.pathname.match(/^\/api\/products\/([^/]+)$/);
+  if (req.method === "PATCH" && productMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handlePatchProduct(req, res, decodeURIComponent(productMatch[1]));
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
+
+  const cartItemMatch = url.pathname.match(/^\/api\/cart\/items\/([^/]+)$/);
+  if ((req.method === "PATCH" || req.method === "DELETE") && cartItemMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      const itemId = decodeURIComponent(cartItemMatch[1]);
+      return req.method === "PATCH"
+        ? await handlePatchCartItem(req, res, itemId)
+        : await handleDeleteCartItem(req, res, itemId);
     } catch (e) {
       console.error(e);
       return sendJson(req, res, { error: "Something went wrong." }, 500);
@@ -1361,6 +2344,13 @@ const server = http.createServer(async (req, res) => {
 server.listen(PORT, "0.0.0.0", async () => {
   console.log(`Webshop listening on port ${PORT} (DATABASE_URL ${pool ? "set" : "MISSING"}, RESEND_API_KEY ${RESEND_API_KEY ? "set" : "MISSING"})`);
   if (pool) {
+    cleanupExpiredAuthData(pool)
+      .then((r) => console.log("auth-data cleanup", r))
+      .catch((e) => console.error("auth-data cleanup failed", e));
+    const cleanupTimer = setInterval(() => {
+      cleanupExpiredAuthData(pool).catch((e) => console.error("auth-data cleanup failed", e));
+    }, 24 * 3600 * 1000);
+    cleanupTimer.unref?.();
     // Same instance: the Discord bot shares this process (and DB pool).
     startDiscordBot(pool).catch((e) => console.error("Discord bot failed to start:", e));
   }

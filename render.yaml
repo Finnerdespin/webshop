@@ -23,3 +23,9 @@ services:
         sync: false
       - key: DISCORD_GUILD_ID
         sync: false
+      - key: DISCORD_READY_CHANNEL_ID
+        sync: false
+      - key: MAX_QUANTITY_PER_ORDER
+        value: "99"
+      - key: MAX_ORDER_TOTAL_CENTS
+        value: "1000000"

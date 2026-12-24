@@ -34,6 +34,9 @@ const els = {
   shopMsg: $("shopMsg"), shopEmpty: $("shopEmpty"), productGrid: $("productGrid"),
   productFile: $("productFile"), productFileInfo: $("productFileInfo"),
   orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
+  cartSection: $("cartSection"), cartItems: $("cartItems"), cartEmpty: $("cartEmpty"),
+  cartTotal: $("cartTotal"), cartMsg: $("cartMsg"), cartCount: $("cartCount"),
+  cartNavLink: $("cartNavLink"), checkoutBtn: $("checkoutBtn"), clearCartBtn: $("clearCartBtn"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"), printQueueList: $("printQueueList"),
   shopFilamentUrl: $("shopFilamentUrl"), verifyFilamentBtn: $("verifyFilamentBtn"),
@@ -132,6 +135,7 @@ function renderAccount(user) {
   els.ownerPanel.hidden = !isOwner;
   els.ownerAddProduct.hidden = !isOwner;
   loadProducts().catch(() => {});
+  loadCart().catch(() => {});
   loadMyOrders().catch(() => {});
   if (isOwner) {
     loadUsers().catch(() => {});
@@ -199,6 +203,7 @@ function renderSignedOut() {
   renderHeader(null);
   showView("auth");
   els.ownerAddProduct.hidden = true;
+  renderCart({ items: [], item_count: 0, total_cents: 0 });
 }
 
 /* ---------------- shop: products ---------------- */
@@ -305,7 +310,7 @@ function renderProducts(products) {
     } else {
       const hint = document.createElement("p");
       hint.className = "product-stock";
-      hint.textContent = "Log in to order.";
+      hint.textContent = "Log in to add to your cart.";
       body.append(hint);
     }
 
@@ -502,9 +507,9 @@ function orderControls(product) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "primary-btn order-btn";
-  btn.textContent = "Order";
+  btn.textContent = "Add to cart";
   btn.disabled = select.disabled;
-  btn.addEventListener("click", () => placeOrder(product, select, qty, btn));
+  btn.addEventListener("click", () => addToCart(product, select, qty, btn));
 
   wrap.append(select, qty, btn);
   return wrap;
@@ -556,31 +561,28 @@ function twoPartControls(product) {
   const btn = document.createElement("button");
   btn.type = "button";
   btn.className = "primary-btn order-btn";
-  btn.textContent = "Order";
-  btn.addEventListener("click", () => placeTwoPartOrder(product, selects, qty, btn));
+  btn.textContent = "Add to cart";
+  btn.addEventListener("click", () => addTwoPartToCart(product, selects, qty, btn));
   row.append(qty, btn);
   wrap.append(priceInfo, row);
   return wrap;
 }
 
-async function placeTwoPartOrder(product, selects, qtyInput, btn) {
+async function addTwoPartToCart(product, selects, qtyInput, btn) {
   const quantity = Number(qtyInput.value);
-  const parts = selects.map((s) => {
-    const [lineId, ...rest] = s.value.split("|");
+  const parts = selects.map((sel) => {
+    const [lineId, ...rest] = sel.value.split("|");
     return { lineId, colorName: rest.join("|") };
   });
   setBusy(btn, true);
-  setMsg(els.orderMsg, "Placing order…");
   try {
-    const data = await ordersFetch("POST", "/api/orders", { productId: product.id, quantity, parts });
+    const data = await ordersFetch("POST", "/api/cart/items", { productId: product.id, quantity, parts });
     setMsg(
       els.orderMsg,
-      `Ordered ${quantity} × ${product.name} (${parts[0].colorName} + ${parts[1].colorName}) — ${formatPrice(data.order.total_cents)} added to your debt.`,
+      `Added ${quantity} × ${product.name} (${parts[0].colorName} + ${parts[1].colorName}) to your cart.`,
       "ok",
     );
-    await loadProducts();
-    await loadMyOrders().catch(() => {});
-    if (currentUser?.role === "owner") await loadOwnerOrders().catch(() => {});
+    renderCart(data.cart);
   } catch (err) {
     setMsg(els.orderMsg, err.message, "error");
   } finally {
@@ -598,12 +600,13 @@ async function loadShopFilamentEntries() {
   }
 }
 
-async function ordersFetch(method, path, body) {
+async function ordersFetch(method, path, body, extraHeaders = {}) {
   const res = await fetch(`${API_BASE}${path}`, {
     method,
     headers: {
       "Content-Type": "application/json",
       Authorization: `Bearer ${getToken()}`,
+      ...extraHeaders,
     },
     body: body ? JSON.stringify(body) : undefined,
   });
@@ -612,31 +615,163 @@ async function ordersFetch(method, path, body) {
   return data;
 }
 
-async function placeOrder(product, select, qtyInput, btn) {
+async function addToCart(product, select, qtyInput, btn) {
   const quantity = Number(qtyInput.value);
   const variant = product.variants.find((v) => v.id === select.value);
   setBusy(btn, true);
-  setMsg(els.orderMsg, "Placing order…");
   try {
-    const data = await ordersFetch("POST", "/api/orders", {
+    const data = await ordersFetch("POST", "/api/cart/items", {
       productId: product.id,
       variantId: select.value,
       quantity,
     });
     setMsg(
       els.orderMsg,
-      `Ordered ${quantity} × ${product.name} (${variant?.color_name || ""}) — ${formatPrice(data.order.total_cents)} added to your debt.`,
+      `Added ${quantity} × ${product.name} (${variant?.color_name || ""}) to your cart.`,
       "ok",
     );
-    await loadProducts();
-    await loadMyOrders().catch(() => {});
-    if (currentUser?.role === "owner") await loadOwnerOrders().catch(() => {});
+    renderCart(data.cart);
   } catch (err) {
     setMsg(els.orderMsg, err.message, "error");
   } finally {
     setBusy(btn, false);
   }
 }
+
+/* ---------------- shopping cart ---------------- */
+
+let pendingCheckoutKey = null;
+
+function cartItemLabel(item) {
+  return item.kind === "two_part"
+    ? `${item.product_name} · ${item.part1_name} + ${item.part2_name}`
+    : `${item.product_name} · ${item.color_name || ""}`;
+}
+
+function renderCart(cart) {
+  const items = cart?.items || [];
+  const count = cart?.item_count ?? items.reduce((sum, i) => sum + i.quantity, 0);
+  els.cartCount.textContent = String(count);
+  els.cartNavLink.hidden = !currentUser;
+  els.cartSection.hidden = !currentUser;
+  els.cartItems.replaceChildren();
+  els.cartEmpty.hidden = items.length > 0;
+  els.cartTotal.textContent = formatPrice(cart?.total_cents || 0);
+  els.checkoutBtn.disabled = !items.length || items.some((i) => i.unavailable);
+  els.clearCartBtn.disabled = !items.length;
+
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "cart-row";
+
+    const label = document.createElement("span");
+    label.className = "user-label";
+    label.textContent = `${cartItemLabel(item)} × ${item.quantity}`;
+    if (item.unavailable) label.textContent += " — unavailable";
+
+    const price = document.createElement("span");
+    price.className = "cart-line-price";
+    price.textContent = item.line_total_cents == null ? "—" : formatPrice(item.line_total_cents);
+
+    const qtyWrap = document.createElement("span");
+    qtyWrap.className = "cart-qty";
+    const minus = document.createElement("button");
+    minus.type = "button";
+    minus.className = "ghost-btn cart-qty-btn";
+    minus.textContent = "−";
+    minus.setAttribute("aria-label", `Decrease quantity of ${item.product_name}`);
+    minus.addEventListener("click", () => patchCartItem(item.id, item.quantity - 1));
+    const qtyLabel = document.createElement("span");
+    qtyLabel.textContent = String(item.quantity);
+    const plus = document.createElement("button");
+    plus.type = "button";
+    plus.className = "ghost-btn cart-qty-btn";
+    plus.textContent = "+";
+    plus.setAttribute("aria-label", `Increase quantity of ${item.product_name}`);
+    plus.addEventListener("click", () => patchCartItem(item.id, item.quantity + 1));
+    qtyWrap.append(minus, qtyLabel, plus);
+
+    const remove = document.createElement("button");
+    remove.type = "button";
+    remove.className = "ghost-btn cart-qty-btn";
+    remove.textContent = "Remove";
+    remove.addEventListener("click", () => patchCartItem(item.id, 0));
+
+    row.append(label, price, qtyWrap, remove);
+    els.cartItems.append(row);
+  }
+}
+
+async function loadCart() {
+  if (!currentUser) {
+    renderCart({ items: [], item_count: 0, total_cents: 0 });
+    return;
+  }
+  const data = await ordersFetch("GET", "/api/cart");
+  renderCart(data.cart);
+}
+
+async function patchCartItem(itemId, quantity) {
+  setBusy(els.checkoutBtn, true);
+  try {
+    const data = await ordersFetch("PATCH", `/api/cart/items/${encodeURIComponent(itemId)}`, { quantity });
+    renderCart(data.cart);
+    setMsg(els.cartMsg, "");
+  } catch (err) {
+    setMsg(els.cartMsg, err.message, "error");
+  } finally {
+    setBusy(els.checkoutBtn, false);
+  }
+}
+
+async function checkoutCart() {
+  if (!pendingCheckoutKey) {
+    pendingCheckoutKey = window.crypto?.randomUUID
+      ? window.crypto.randomUUID()
+      : `checkout-${Date.now()}-${Math.random().toString(36).slice(2)}`;
+  }
+  setBusy(els.checkoutBtn, true);
+  setMsg(els.cartMsg, "Placing your order…");
+  try {
+    const data = await ordersFetch(
+      "POST", "/api/cart/checkout", {},
+      { "Idempotency-Key": pendingCheckoutKey },
+    );
+    pendingCheckoutKey = null;
+    renderCart(data.cart);
+    const orderCount = data.orders?.length || 0;
+    setMsg(
+      els.cartMsg,
+      `Order placed — ${orderCount} item${orderCount === 1 ? "" : "s"} totalling ${formatPrice(data.total_cents || 0)} added to your debt.`,
+      "ok",
+    );
+    setMsg(els.orderMsg, "Order placed. See “Your orders” below.", "ok");
+    await loadProducts().catch(() => {});
+    await loadMyOrders().catch(() => {});
+    if (currentUser?.role === "owner") {
+      await loadOwnerOrders().catch(() => {});
+      await loadPrintQueue().catch(() => {});
+    }
+  } catch (err) {
+    setMsg(els.cartMsg, err.message, "error");
+  } finally {
+    setBusy(els.checkoutBtn, false);
+  }
+}
+
+els.checkoutBtn.addEventListener("click", checkoutCart);
+els.clearCartBtn.addEventListener("click", async () => {
+  setBusy(els.clearCartBtn, true);
+  try {
+    const data = await ordersFetch("DELETE", "/api/cart");
+    renderCart(data.cart);
+    setMsg(els.cartMsg, "Cart cleared.");
+  } catch (err) {
+    setMsg(els.cartMsg, err.message, "error");
+  } finally {
+    setBusy(els.clearCartBtn, false);
+  }
+});
 
 /* ---------------- orders in the account view ---------------- */
 
@@ -1016,8 +1151,8 @@ els.profileForm.addEventListener("submit", async (e) => {
 
 els.changePwForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (els.newPassword2.value.length < 6) {
-    return setMsg(els.changePwMsg, "Use at least 6 characters.", "error");
+  if (els.newPassword2.value.length < 10) {
+    return setMsg(els.changePwMsg, "Use at least 10 characters.", "error");
   }
   setBusy(els.changePwBtn, true);
   try {
@@ -1043,8 +1178,8 @@ els.logoutBtn.addEventListener("click", logout);
 
 els.recoveryForm.addEventListener("submit", async (e) => {
   e.preventDefault();
-  if (els.newPassword.value.length < 6) {
-    return setMsg(els.recoveryMsg, "Use at least 6 characters.", "error");
+  if (els.newPassword.value.length < 10) {
+    return setMsg(els.recoveryMsg, "Use at least 10 characters.", "error");
   }
   setBusy(els.recoveryBtn, true);
   try {

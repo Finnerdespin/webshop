@@ -24,6 +24,7 @@
   </a>
   <nav class="topnav" aria-label="Main">
     <a href="#shop">Shop</a>
+    <a href="#cartSection" id="cartNavLink" hidden>Cart (<span id="cartCount">0</span>)</a>
     <a href="#account">Account</a>
     <span id="headerAccount"></span>
   </nav>
@@ -97,6 +98,26 @@
     <p class="muted empty-state" id="shopEmpty">Nothing for sale yet.</p>
     <div class="product-grid" id="productGrid"></div>
     <p class="auth-msg toast" id="orderMsg" role="status" aria-live="polite"></p>
+
+    <div class="cart-card" id="cartSection" hidden aria-label="Shopping cart">
+      <div class="cart-head">
+        <div>
+          <p class="eyebrow">SHOPPING CART</p>
+          <h3>Your cart</h3>
+        </div>
+        <p class="muted small">Items are only ordered at checkout — then they go on your account balance.</p>
+      </div>
+      <div id="cartItems"></div>
+      <p class="muted small empty-state" id="cartEmpty">Your cart is empty.</p>
+      <div class="cart-foot">
+        <p class="cart-total-row"><span>Total</span><strong id="cartTotal">€ 0,00</strong></p>
+        <div class="cart-actions">
+          <button class="ghost-btn" type="button" id="clearCartBtn">Clear cart</button>
+          <button class="primary-btn cart-checkout-btn" type="button" id="checkoutBtn">Place order</button>
+        </div>
+      </div>
+      <p class="auth-msg" id="cartMsg" role="status" aria-live="polite"></p>
+    </div>
   </section>
 
   <section class="account-card" id="account" aria-label="Account">
@@ -128,7 +149,7 @@
         <label for="signupEmail">Email</label>
         <input id="signupEmail" type="email" autocomplete="email" required />
         <label for="signupPassword">Password</label>
-        <input id="signupPassword" type="password" autocomplete="new-password" minlength="6" required />
+        <input id="signupPassword" type="password" autocomplete="new-password" minlength="10" required />
         <button class="primary-btn" type="submit" id="signupBtn">Create account</button>
       </form>
 
@@ -164,7 +185,7 @@
             <label for="currentPassword">Current password</label>
             <input id="currentPassword" type="password" autocomplete="current-password" required />
             <label for="newPassword2">New password</label>
-            <input id="newPassword2" type="password" autocomplete="new-password" minlength="6" required />
+            <input id="newPassword2" type="password" autocomplete="new-password" minlength="10" required />
             <button class="ghost-btn" type="submit" id="changePwBtn">Change password</button>
           </form>
           <p class="auth-msg" id="changePwMsg" role="status" aria-live="polite"></p>
@@ -297,7 +318,7 @@
       <h2>Set a new password</h2>
       <form id="recoveryForm">
         <label for="newPassword">New password</label>
-        <input id="newPassword" type="password" autocomplete="new-password" minlength="6" required />
+        <input id="newPassword" type="password" autocomplete="new-password" minlength="10" required />
         <button class="primary-btn" type="submit" id="recoveryBtn">Update password</button>
       </form>
       <p class="auth-msg" id="recoveryMsg" role="status" aria-live="polite"></p>

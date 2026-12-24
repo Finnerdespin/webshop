@@ -27,6 +27,9 @@ Set these under **Render → your service → Environment**. `PORT` is provided 
 | `DISCORD_BOT_TOKEN` | Discord bot token (optional — bot stays disabled without it) |
 | `OWNER_DISCORD_USER_IDS` | Comma-separated Discord user IDs of the shop owners (the only users the bot obeys) |
 | `DISCORD_GUILD_ID` | Optional: register slash commands in one guild instantly instead of globally |
+| `DISCORD_READY_CHANNEL_ID` | Optional: Discord channel ID that gets "order ready" + low-filament alerts |
+| `MAX_QUANTITY_PER_ORDER` | Optional: max quantity per order/cart item (default 99) |
+| `MAX_ORDER_TOTAL_CENTS` | Optional: max order total in cents (default 1000000 = €10.000) |
 | `NODE_ENV` | `production` (optional; already in `render.yaml`) |
 
 ## Supabase
@@ -52,6 +55,14 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 
 - `20261223170000_create_orders.sql` — orders with price/colour snapshot and `status` (`pending` = debt owed, `paid`, `cancelled`).
 
+## Cart & checkout
+
+- Logged-in users add items to a persistent server-side cart (`POST /api/cart/items`, same payloads as direct ordering: `{productId, variantId, quantity}` or `{productId, quantity, parts}` for two-part items). Re-adding the same variant/configuration merges quantities (capped at `MAX_QUANTITY_PER_ORDER`; single-file stock and tracked filament grams are checked for the resulting quantity). `GET /api/cart` returns items with live server-computed prices/totals, `PATCH /api/cart/items/:id` changes quantity (0 removes), `DELETE /api/cart/items/:id` removes, `DELETE /api/cart` clears.
+- `POST /api/cart/checkout` (optional `Idempotency-Key` header/body) atomically turns every cart item into an order: variant stock and filament grams are deducted (with ledger movements), prices are recomputed server-side, and the cart is emptied. Replaying the same idempotency key returns the original orders instead of duplicating debt. Direct `POST /api/orders` still works and also accepts an idempotency key.
+- Order fulfilment (`queued → printing → ready → collected`, plus `cancelled`) and payment (`unpaid → paid`, or `waived` on cancel) are tracked separately on the order (`fulfilment_status`, `payment_status`, timestamps, `estimated_minutes`); the legacy `status` (`pending`/`paid`/`cancelled`) is derived and kept in sync for older clients. `PATCH /api/orders/:id` accepts `{status}` and/or `{fulfilment_status, payment_status}`. Marking an order `ready` e-mails the buyer and (when `DISCORD_READY_CHANNEL_ID` is set) posts to that Discord channel. Low-filament alerts also go to that channel.
+- Catalogue management (owner): `PATCH /api/products/:id` edits fields, replaces/removes the model file (`fileName`/`fileBase64`, `removeFile: true`) and archives/restores (`archived: true/false`); `PATCH /api/products/:id/variants/:variantId` edits a variant (colour/stock/archive). Archived products/variants disappear from `GET /api/products` (owners can pass `?include_archived=1`) and can no longer be ordered. `GET /api/audit-logs` (owner) lists `audit_logs`.
+- Reliability: `GET /api/health` is a liveness check; `GET /api/ready` verifies the database. Auth endpoints are rate-limited per IP+account (429 + `Retry-After`), passwords need 10+ characters, changing/resetting a password revokes other sessions, expired sessions/tokens/rate-limit buckets are cleaned up daily, and model files are served with ETag/`Cache-Control: immutable` (304 on `If-None-Match`). Shared logic lives in `server/domain.js` (used by both HTTP API and Discord bot) and notifications in `server/notify.js`.
+
 ## Orders & debt
 
 - Any logged-in user can order a variant from the shop (`POST /api/orders`); stock decrements atomically and overselling is rejected. New orders start as `pending`, which counts as debt: the account view shows the outstanding total (sum of pending orders) plus the user's order history, and `GET /api/auth/me` includes `debt_cents`.
@@ -62,12 +73,14 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 - `20261223180000_product_files.sql` — per-item `.stl`/`.3mf` model files (bytes in Postgres).
 - `20261223190000_shop_settings.sql` — singleton `shop_settings` row holding the owner-set shop-wide filament list.
 - `20261223210000_two_part_products.sql` — two-part products: `price_other_cents` (non-Basic price), `two_parts`, per-part grams, and per-part colour/consumption columns on orders.
+- `20261224130000_backend_hardening.sql` — fulfilment/payment split on orders (with legacy `status` kept in sync), normalised `shop_filaments` + `filament_stock_movements` ledger (backfilled from the JSON setting), `audit_logs`, DB rate limits, product/variant archiving, `estimated_minutes`, model-file SHA-256/size, and supporting indexes.
+- `20261224140000_cart.sql` — persistent `carts` (one per user) + `cart_items` with merge-on-re-add unique indexes for single and two-part items.
 
 ## Shop-wide filaments
 
 The owner can only add shop filaments with a Bambu Lab PLA product URL (with exact variant `?id=…`), verified twice: the server fetches the live store page and checks the variant exists on it (`POST /api/shop-filaments/resolve`, owner-only), and the resolved colour must match the official catalogue in `filaments.js` (hex + finish snapshotted server-side). The owner then confirms the verified result in the UI before it is saved via `PUT /api/shop-filaments` (which re-validates against the catalogue). Manual catalogue picking was removed. `GET /api/shop-filaments` is public. When the list is non-empty, the 3D preview of **every** product offers only those filaments; when empty, previews fall back to the full catalogue picker. Per-filament `stock_kg` (empty = untracked) is what orders deduct grams from — see Products above.
 
-The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, orders under `/api/orders`, and shop filaments under `/api/shop-filaments`, sending mail via the Resend API.
+The Render backend (`server/index.js`) implements signup, login, resend-confirmation, forgot/reset, e-mail confirm redirect, `me`, profile update, change-password, the owner-only user list/role endpoints, logout under `/api/auth/*`, product browsing/creation under `/api/products`, orders under `/api/orders`, the cart under `/api/cart`, audit logs under `/api/audit-logs`, and shop filaments under `/api/shop-filaments`, sending mail via the Resend API. Run `npm test` for the domain unit tests in `tests/`.
 
 ## Discord bot (owners only, same Render service)
 

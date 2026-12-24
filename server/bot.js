@@ -20,6 +20,15 @@ import {
   SlashCommandBuilder,
   StringSelectMenuBuilder,
 } from "discord.js";
+import {
+  buildPrintQueue as buildPrintQueueDomain,
+  fulfilmentOf,
+  listShopFilamentsWithFallback,
+  paymentOf,
+  setFilamentStock as setFilamentStockDomain,
+  transitionOrder,
+} from "./domain.js";
+import { notifyOrderReady, setDiscordClient } from "./notify.js";
 
 const ORDER_STATUSES = ["pending", "paid", "cancelled"];
 const LINE_NAME_BY_ID = new Map();
@@ -46,146 +55,44 @@ function loadLineNames() {
   return LINE_NAME_BY_ID;
 }
 
-/* ---------- print queue aggregation (mirrors GET /api/orders/print-queue) ---------- */
+/* ---------- print queue + order transitions (shared domain services) ---------- */
 
 export async function buildPrintQueue(pool) {
-  const { FILAMENT_LINES } = await import("../filaments.js");
-  const lineName = new Map(FILAMENT_LINES.map((l) => [l.id, l.name]));
-  const { rows } = await pool.query(
-    `select o.*, u.email as buyer_email,
-            p.grams as product_grams, p.part1_grams, p.part2_grams, p.two_parts
-     from public.orders o
-     join public.users u on u.id = o.user_id
-     left join public.products p on p.id = o.product_id
-     where o.status in ('pending', 'paid')
-     order by o.created_at asc`,
-  );
-  const { rows: srows } = await pool.query("select filaments from public.shop_settings where id = 1");
-  const shopFilaments = srows[0]?.filaments || [];
-
-  const groups = new Map();
-  const addItem = (key, lineId, lineNameVal, colorName, colorHex, item) => {
-    if (!groups.has(key)) {
-      groups.set(key, {
-        key,
-        line_id: lineId ?? null,
-        line_name: lineNameVal ?? null,
-        color_name: colorName,
-        color_hex: colorHex ?? null,
-        total_grams: 0,
-        items: [],
-      });
-    }
-    const g = groups.get(key);
-    g.total_grams += item.grams;
-    g.items.push(item);
-  };
-
-  for (const o of rows) {
-    const baseItem = {
-      order_id: o.id,
-      product_name: o.product_name,
-      quantity: o.quantity,
-      status: o.status,
-      buyer_email: o.buyer_email,
-      created_at: o.created_at,
-    };
-    if (o.part1_line_id || o.part2_line_id) {
-      const parts = [
-        { lineId: o.part1_line_id, name: o.part1_name, hex: o.part1_hex, grams: (o.part1_grams || 0) * o.quantity, label: "Part 1" },
-        { lineId: o.part2_line_id, name: o.part2_name, hex: o.part2_hex, grams: (o.part2_grams || 0) * o.quantity, label: "Part 2" },
-      ];
-      for (const part of parts) {
-        if (!part.lineId) continue;
-        addItem(
-          `${part.lineId}:${String(part.name).toLowerCase()}`,
-          part.lineId,
-          lineName.get(part.lineId) || part.lineId,
-          part.name,
-          part.hex,
-          { ...baseItem, part: part.label, grams: part.grams },
-        );
-      }
-    } else {
-      const grams = o.filament_grams > 0 ? o.filament_grams : (o.product_grams || 0) * o.quantity;
-      let lineId = o.filament_line_id || null;
-      let lineNameVal = lineId ? lineName.get(lineId) || lineId : null;
-      let hex = o.color_hex;
-      if (!lineId) {
-        const match = shopFilaments.find((f) => String(f.name).toLowerCase() === String(o.color_name).toLowerCase());
-        if (match) {
-          lineId = match.line_id;
-          lineNameVal = match.line_name;
-          hex = match.hex;
-        }
-      }
-      addItem(
-        lineId ? `${lineId}:${String(o.color_name).toLowerCase()}` : `color:${String(o.color_name).toLowerCase()}`,
-        lineId,
-        lineNameVal,
-        o.color_name,
-        hex,
-        { ...baseItem, part: null, grams },
-      );
-    }
-  }
-  return [...groups.values()].sort((a, b) => b.total_grams - a.total_grams);
+  const queue = await buildPrintQueueDomain(pool);
+  return queue.groups;
 }
 
-/* ---------- order status (mirrors PATCH /api/orders/:id in server/index.js) ---------- */
-
-export async function setOrderStatusDb(pool, orderId, status) {
+export async function setOrderStatusDb(pool, orderId, statusOrTarget, actor = {}) {
+  const target = typeof statusOrTarget === "string"
+    ? { status: statusOrTarget }
+    : (statusOrTarget || {});
   const client = await pool.connect();
+  let result;
   try {
     await client.query("BEGIN");
     const { rows } = await client.query("select * from public.orders where id = $1 for update", [orderId]);
     const order = rows[0];
     if (!order) { await client.query("ROLLBACK"); throw new Error("Order not found."); }
-    if (order.status === "cancelled") { await client.query("ROLLBACK"); throw new Error("Cancelled orders can't be changed."); }
-
-    if (status === "cancelled" && order.variant_id) {
-      await client.query("update public.product_variants set stock = stock + $1 where id = $2", [order.quantity, order.variant_id]);
-    }
-    if (status === "cancelled" && (order.filament_grams || 0) > 0 && order.filament_line_id && !order.part1_line_id) {
-      const { rows: srows } = await client.query("select filaments from public.shop_settings where id = 1 for update");
-      const filaments = srows[0]?.filaments || [];
-      const idx = filaments.findIndex((f) => f.line_id === order.filament_line_id && f.name === order.filament_name && typeof f.stock_kg === "number");
-      if (idx >= 0) {
-        filaments[idx] = { ...filaments[idx], stock_kg: Math.round((filaments[idx].stock_kg + order.filament_grams / 1000) * 1000) / 1000 };
-        await client.query("update public.shop_settings set filaments = $1::jsonb where id = 1", [JSON.stringify(filaments)]);
-      }
-    }
-    if (status === "cancelled" && order.part1_line_id) {
-      const { rows: srows } = await client.query("select filaments from public.shop_settings where id = 1 for update");
-      const filaments = srows[0]?.filaments || [];
-      let changed = false;
-      for (const part of [
-        { lineId: order.part1_line_id, name: order.part1_name, grams: order.part1_grams || 0 },
-        { lineId: order.part2_line_id, name: order.part2_name, grams: order.part2_grams || 0 },
-      ]) {
-        if (!part.grams || !part.lineId) continue;
-        const idx = filaments.findIndex((f) => f.line_id === part.lineId && f.name === part.name && typeof f.stock_kg === "number");
-        if (idx >= 0) {
-          filaments[idx] = { ...filaments[idx], stock_kg: Math.round((filaments[idx].stock_kg + part.grams / 1000) * 1000) / 1000 };
-          changed = true;
-        }
-      }
-      if (changed) {
-        await client.query("update public.shop_settings set filaments = $1::jsonb where id = 1", [JSON.stringify(filaments)]);
-      }
-    }
-    const { rows: updated } = await client.query(
-      "update public.orders set status = $1 where id = $2 returning *",
-      [status, orderId],
-    );
+    result = await transitionOrder(client, order, target, actor);
     await client.query("COMMIT");
-    return updated[0];
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     throw e;
   } finally {
     client.release();
   }
+  if (result.becameReady) {
+    const { rows } = await pool.query(
+      "select u.email as buyer_email from public.orders o join public.users u on u.id = o.user_id where o.id = $1",
+      [orderId],
+    ).catch(() => ({ rows: [] }));
+    notifyOrderReady({ order: result.order, buyerEmail: rows[0]?.buyer_email }).catch(() => {});
+  }
+  return result.order;
+}
+
+export async function setOrderFulfilmentDb(pool, orderId, fulfilmentStatus, actor = {}) {
+  return setOrderStatusDb(pool, orderId, { fulfilment_status: fulfilmentStatus }, actor);
 }
 
 /* ---------- commands ---------- */
@@ -197,7 +104,7 @@ export async function setOrderStatusDb(pool, orderId, status) {
 export async function listUsersForBot(pool) {
   const { rows } = await pool.query(
     `select u.id, u.email, u.display_name, u.role, u.email_verified_at, u.created_at,
-            coalesce(sum(case when o.status = 'pending' then o.total_cents else 0 end), 0)::int as debt_cents,
+            coalesce(sum(case when coalesce(o.payment_status, case when o.status='paid' then 'paid' when o.status='cancelled' then 'waived' else 'unpaid' end) = 'unpaid' and coalesce(o.fulfilment_status, case when o.status='cancelled' then 'cancelled' else 'queued' end) <> 'cancelled' then o.total_cents else 0 end), 0)::int as debt_cents,
             count(o.id)::int as order_count
      from public.users u
      left join public.orders o on o.user_id = u.id
@@ -293,20 +200,21 @@ export async function setVariantStockByProductAndColor(pool, productId, colorNam
   return rows[0];
 }
 
-export async function setShopFilamentStock(pool, lineId, colorName, kg) {
+export async function setShopFilamentStock(pool, lineId, colorName, kg, actor = {}) {
   if (!Number.isFinite(kg) || kg < 0) throw new Error("Kilos must be 0 or more.");
-  const rounded = Math.round(kg * 1000) / 1000;
+  const grams = Math.round(kg * 1000);
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
-    const { rows } = await client.query("select filaments from public.shop_settings where id = 1 for update");
-    const filaments = rows[0]?.filaments || [];
-    const idx = filaments.findIndex((f) => f.line_id === lineId && String(f.name).toLowerCase() === String(colorName).trim().toLowerCase());
-    if (idx < 0) { await client.query("ROLLBACK"); throw new Error("That filament isn't in the shop list."); }
-    filaments[idx] = { ...filaments[idx], stock_kg: rounded };
-    await client.query("update public.shop_settings set filaments = $1::jsonb where id = 1", [JSON.stringify(filaments)]);
+    const { filament } = await setFilamentStockDomain(client, {
+      lineId, name: colorName, stockGrams: grams, actor,
+    });
     await client.query("COMMIT");
-    return filaments[idx];
+    return {
+      ...filament,
+      name: filament.color_name,
+      stock_kg: filament.stock_grams == null ? null : filament.stock_grams / 1000,
+    };
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     throw e;
@@ -446,6 +354,15 @@ const commands = [
     .setName("reopenorder").setDescription("Reopen a paid order as pending (debt again)")
     .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
+    .setName("printing").setDescription("Mark an order as printing (fulfilment)")
+    .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
+  new SlashCommandBuilder()
+    .setName("ready").setDescription("Mark an order ready to collect (notifies the buyer)")
+    .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
+  new SlashCommandBuilder()
+    .setName("collected").setDescription("Mark an order as collected (fulfilment)")
+    .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
+  new SlashCommandBuilder()
     .setName("cancelpending").setDescription("Cancel ALL pending orders of a user (forgives their debt)")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
@@ -524,7 +441,9 @@ async function handleDebt(interaction, pool) {
   const { rows } = await pool.query(
     `select u.email, u.display_name, coalesce(sum(o.total_cents),0)::int as debt_cents, count(*)::int as orders
      from public.orders o join public.users u on u.id = o.user_id
-     where o.status = 'pending' group by u.id, u.email, u.display_name
+     where coalesce(o.payment_status, case when o.status='paid' then 'paid' when o.status='cancelled' then 'waived' else 'unpaid' end) = 'unpaid'
+       and coalesce(o.fulfilment_status, case when o.status='cancelled' then 'cancelled' else 'queued' end) <> 'cancelled'
+     group by u.id, u.email, u.display_name
      order by debt_cents desc limit 15`,
   );
   const embed = new EmbedBuilder().setTitle("Outstanding debt").setColor(0xb3261e);
@@ -621,8 +540,7 @@ async function handleOrderDetail(interaction, pool) {
 }
 
 async function handleStock(interaction, pool) {
-  const { rows } = await pool.query("select filaments from public.shop_settings where id = 1");
-  const filaments = rows[0]?.filaments || [];
+  const filaments = await listShopFilamentsWithFallback(pool);
   const embed = new EmbedBuilder().setTitle("Shop filament stock").setColor(0x17191c);
   if (!filaments.length) {
     embed.setDescription("No shop filaments configured.");
@@ -762,8 +680,20 @@ async function handleSetRole(interaction, pool, presetRole) {
 async function handleOrderShortcut(interaction, pool, status) {
   const orderId = interaction.options.getString("order", true);
   return replyResult(interaction, async () => {
-    const updated = await setOrderStatusDb(pool, orderId, status);
+    const updated = await setOrderStatusDb(pool, orderId, status, {
+      type: "discord", id: interaction.user?.id,
+    });
     return `Order **${updated.product_name}** ×${updated.quantity} (${fmtEUR(updated.total_cents)}) is now **${updated.status}**.`;
+  });
+}
+
+async function handleFulfilmentShortcut(interaction, pool, fulfilmentStatus) {
+  const orderId = interaction.options.getString("order", true);
+  return replyResult(interaction, async () => {
+    const updated = await setOrderFulfilmentDb(pool, orderId, fulfilmentStatus, {
+      type: "discord", id: interaction.user?.id,
+    });
+    return `Order **${updated.product_name}** ×${updated.quantity} is now **${fulfilmentOf(updated)}** (payment: ${paymentOf(updated)}).`;
   });
 }
 
@@ -895,8 +825,7 @@ async function handleAutocomplete(interaction, pool) {
           );
       choices = rows.map((r) => ({ name: r.color_name.slice(0, 100), value: r.color_name }));
     } else if (focused.name === "filament") {
-      const { rows } = await pool.query("select filaments from public.shop_settings where id = 1");
-      const filaments = rows[0]?.filaments || [];
+      const filaments = await listShopFilamentsWithFallback(pool).catch(() => []);
       choices = filaments
         .filter((f) => `${f.line_name} ${f.name}`.toLowerCase().includes(value))
         .slice(0, 25)
@@ -928,6 +857,7 @@ export async function startDiscordBot(pool) {
   const client = new Client({ intents: [GatewayIntentBits.Guilds] });
 
   client.once(Events.ClientReady, async (readyClient) => {
+    setDiscordClient(readyClient);
     console.log(`Discord bot logged in as ${readyClient.user.tag}`);
     try {
       const rest = new REST({ version: "10" }).setToken(token);
@@ -976,6 +906,9 @@ export async function startDiscordBot(pool) {
           case "paid": return handleOrderShortcut(interaction, pool, "paid");
           case "cancelorder": return handleOrderShortcut(interaction, pool, "cancelled");
           case "reopenorder": return handleOrderShortcut(interaction, pool, "pending");
+          case "printing": return handleFulfilmentShortcut(interaction, pool, "printing");
+          case "ready": return handleFulfilmentShortcut(interaction, pool, "ready");
+          case "collected": return handleFulfilmentShortcut(interaction, pool, "collected");
           case "cancelpending": return handleCancelPending(interaction, pool);
           case "setprice": return handleSetPrice(interaction, pool);
           case "setstock": return handleSetStock(interaction, pool);
@@ -1001,6 +934,7 @@ export async function startDiscordBot(pool) {
                 "**Owner commands — edit**",
                 "`/setrole <user> <role>` · `/promote <user>` · `/demote <user>`",
                 "`/paid <order>` · `/cancelorder <order>` · `/reopenorder <order>`",
+                "`/printing <order>` · `/ready <order>` · `/collected <order>` — fulfilment (ready notifies buyer)",
                 "`/cancelpending <user>` — forgive all of a user's debt",
                 "`/setprice <product> <price> [price_other]`",
                 "`/setstock <product> <color> <stock>` — variant stock",

@@ -961,3 +961,56 @@ form label:first-of-type { margin-top: 0; }
   html { scroll-behavior: auto; }
   *, *::before, *::after { transition-duration: 0.01ms !important; animation-duration: 0.01ms !important; }
 }
+
+/* ---------- shopping cart ---------- */
+.cart-card {
+  margin-top: 2.5rem;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: var(--radius);
+  padding: 1.6rem;
+}
+.cart-head {
+  display: flex;
+  align-items: flex-end;
+  justify-content: space-between;
+  gap: 1rem;
+  margin-bottom: 1rem;
+}
+.cart-head h3 { margin: 0; font-size: 1.25rem; letter-spacing: -0.02em; }
+.cart-head p:last-child { margin: 0; }
+.cart-row {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto auto;
+  align-items: center;
+  gap: 0.8rem;
+  padding: 0.7rem 0;
+  border-bottom: 1px solid var(--line);
+  font-size: 0.92rem;
+}
+.cart-row:last-child { border-bottom: none; }
+.cart-line-price { font-variant-numeric: tabular-nums; font-weight: 650; white-space: nowrap; }
+.cart-qty { display: inline-flex; align-items: center; gap: 0.45rem; font-variant-numeric: tabular-nums; }
+.cart-qty-btn { padding: 0.3rem 0.65rem; font-size: 0.82rem; }
+.cart-foot {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  flex-wrap: wrap;
+  margin-top: 1.1rem;
+  padding-top: 1.1rem;
+  border-top: 1px solid var(--line);
+}
+.cart-total-row { display: flex; gap: 0.7rem; align-items: baseline; margin: 0; font-size: 1.05rem; }
+.cart-total-row strong { font-size: 1.3rem; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
+.cart-actions { display: flex; gap: 0.7rem; align-items: center; }
+.cart-checkout-btn { width: auto; margin-top: 0; padding: 0.7rem 1.4rem; }
+.cart-actions .ghost-btn:disabled, .cart-checkout-btn:disabled { opacity: 0.5; cursor: not-allowed; }
+@media (max-width: 600px) {
+  .cart-card { padding: 1.1rem; }
+  .cart-head { flex-direction: column; align-items: flex-start; }
+  .cart-row { grid-template-columns: minmax(0, 1fr) auto; }
+  .cart-foot { flex-direction: column; align-items: stretch; }
+  .cart-actions { justify-content: space-between; }
+}
