@@ -1061,10 +1061,6 @@ async function handleCreateOrder(req, res) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: "That variant doesn't exist for this product." }, 400);
     }
-    if (variant.stock < quantity) {
-      await client.query("ROLLBACK");
-      return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
-    }
     if (!validateOrderTotal(req, res, variant.price_cents * quantity)) {
       await client.query("ROLLBACK");
       return;
@@ -1073,9 +1069,10 @@ async function handleCreateOrder(req, res) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: insufficientCreditsError(variant.price_cents * quantity, creditsCents).message, code: "insufficient_credits", credits_cents: creditsCents }, 402);
     }
-    await client.query("update public.product_variants set stock = stock - $1 where id = $2", [quantity, variantId]);
 
-    // Matching tracked shop filament (by colour name, legacy behaviour).
+    // Availability is filament-driven when tracked: how many items the
+    // filament stock (grams) still allows = floor(stock_g / grams_each).
+    // Variant stock only remains as fallback for untracked colours.
     let match = null;
     if ((variant.grams || 0) > 0) {
       const shop = await listShopFilamentsWithFallback(client);
@@ -1090,6 +1087,19 @@ async function handleCreateOrder(req, res) {
       match = anyMatch && anyMatch.stock_grams != null ? anyMatch : null;
     }
     const filamentGrams = match ? variant.grams * quantity : 0;
+    if (match) {
+      const available = Math.floor(match.stock_grams / variant.grams);
+      if (quantity > available) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: `Only ${available} x ${variant.product_name} can be made from the ${match.stock_grams} g of ${match.line_name} ${match.name} in stock.` }, 400);
+      }
+    } else {
+      if (variant.stock < quantity) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
+      }
+      await client.query("update public.product_variants set stock = stock - $1 where id = $2", [quantity, variantId]);
+    }
 
     const { rows: orows } = await client.query(
       `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
@@ -1876,7 +1886,26 @@ async function handleAddCartItem(req, res) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: `Quantity is limited to ${MAX_QUANTITY_PER_ORDER} per order.` }, 400);
     }
-    if (variant.stock < resultingQty) {
+    // Filament-driven availability when a tracked filament matches the colour.
+    let trackedMatch = null;
+    if ((product.grams || 0) > 0) {
+      const shop = await listShopFilamentsWithFallback(client);
+      const anyMatch = shop.find(
+        (f) => String(f.name).toLowerCase() === String(variant.color_name).trim().toLowerCase(),
+      ) || null;
+      if (anyMatch && !isPurchasableFilament(anyMatch)) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: `${anyMatch.line_name} ${anyMatch.name} is closed (won't open) and cannot be ordered.` }, 400);
+      }
+      trackedMatch = anyMatch && anyMatch.stock_grams != null ? anyMatch : null;
+    }
+    if (trackedMatch) {
+      const available = Math.floor(trackedMatch.stock_grams / product.grams);
+      if (resultingQty > available) {
+        await client.query("ROLLBACK");
+        return sendJson(req, res, { error: `Only ${available} x ${product.name} can be made from the ${trackedMatch.stock_grams} g of ${trackedMatch.line_name} ${trackedMatch.name} in stock.` }, 400);
+      }
+    } else if (variant.stock < resultingQty) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: `Only ${variant.stock} in stock for ${variant.color_name}.` }, 400);
     }
@@ -1943,11 +1972,21 @@ async function handlePatchCartItem(req, res, itemId) {
       const product = prows[0];
       if (item.kind === "single" && item.variant_id) {
         const { rows: vrows } = await client.query(
-          "select stock from public.product_variants where id = $1", [item.variant_id],
+          "select stock, color_name from public.product_variants where id = $1", [item.variant_id],
         );
-        if (vrows[0] && vrows[0].stock < quantity) {
+        let available = vrows[0]?.stock ?? 0;
+        if (product && (product.grams || 0) > 0 && vrows[0]) {
+          const shop = await listShopFilamentsWithFallback(client);
+          const f = shop.find(
+            (x) => String(x.name).toLowerCase() === String(vrows[0].color_name).trim().toLowerCase(),
+          );
+          if (f && typeof f.stock_grams === "number") {
+            available = isPurchasableFilament(f) ? Math.floor(f.stock_grams / product.grams) : 0;
+          }
+        }
+        if (quantity > available) {
           await client.query("ROLLBACK");
-          return sendJson(req, res, { error: `Only ${vrows[0].stock} in stock.` }, 400);
+          return sendJson(req, res, { error: `Only ${available} in stock.` }, 400);
         }
       }
       if (item.kind === "two_part" && product) {
@@ -2132,13 +2171,6 @@ async function handleCheckoutCart(req, res) {
         if (!variant || variant.product_archived_at || variant.variant_archived_at) {
           throw domainError("A cart item is no longer available.");
         }
-        if (variant.stock < quantity) {
-          throw domainError(`Only ${variant.stock} in stock for ${variant.color_name}.`);
-        }
-        await client.query(
-          "update public.product_variants set stock = stock - $1 where id = $2",
-          [quantity, item.variant_id],
-        );
         let match = null;
         if ((variant.grams || 0) > 0) {
           const shop = await listShopFilamentsWithFallback(client);
@@ -2153,6 +2185,20 @@ async function handleCheckoutCart(req, res) {
           match = anyMatch && anyMatch.stock_grams != null ? anyMatch : null;
         }
         const filamentGrams = match ? variant.grams * quantity : 0;
+        if (match) {
+          const available = Math.floor(match.stock_grams / variant.grams);
+          if (quantity > available) {
+            throw domainError(`Only ${available} x ${variant.product_name} can be made from the ${match.stock_grams} g of ${match.line_name} ${match.name} in stock.`);
+          }
+        } else {
+          if (variant.stock < quantity) {
+            throw domainError(`Only ${variant.stock} in stock for ${variant.color_name}.`);
+          }
+          await client.query(
+            "update public.product_variants set stock = stock - $1 where id = $2",
+            [quantity, item.variant_id],
+          );
+        }
         const { rows: orows } = await client.query(
           `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
              unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,

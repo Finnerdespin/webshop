@@ -442,7 +442,9 @@ export async function transitionOrder(client, order, target = {}, actor = {}) {
   const lowFilaments = [];
   if (nextF === "cancelled" && currentF !== "cancelled") {
     refunded = true;
-    if (order.variant_id) {
+    // Variant stock is only a fallback for untracked colours; filament-driven
+    // orders (filament_line_id set) never touched it, so don't restock it.
+    if (order.variant_id && !order.filament_line_id) {
       await client.query(
         "update public.product_variants set stock = stock + $1 where id = $2",
         [order.quantity, order.variant_id],

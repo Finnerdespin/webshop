@@ -301,12 +301,13 @@ function renderProducts(products) {
     swatches.className = "product-swatches";
     let totalStock = 0;
     for (const v of p.variants) {
-      totalStock += v.stock;
+      const available = availableForVariant(p, v);
+      totalStock += available;
       const dot = document.createElement("span");
       dot.className = "product-swatch";
       dot.style.background = v.color_hex;
-      dot.title = `${v.color_name} — ${v.stock} in stock`;
-      dot.setAttribute("aria-label", `${v.color_name}, ${v.stock} in stock`);
+      dot.title = `${v.color_name} — ${available} in stock`;
+      dot.setAttribute("aria-label", `${v.color_name}, ${available} in stock`);
       swatches.append(dot);
     }
 
@@ -429,6 +430,26 @@ async function loadModelTemplate(product) {
   return template;
 }
 
+function filamentForColorName(colorName) {
+  return shopFilamentEntries.find(
+    (f) => String(f.name).toLowerCase() === String(colorName || "").trim().toLowerCase(),
+  ) || null;
+}
+
+// How many of this item can still be made: filament stock (g) / grams per item.
+// Falls back to variant stock for untracked colours / products without grams.
+function availableForVariant(product, variant) {
+  if (!variant) return 0;
+  const grams = Number(product.grams || 0);
+  if (grams > 0) {
+    const f = filamentForColorName(variant.color_name);
+    if (f && f.purchasable === false) return 0;
+    if (f && typeof f.stock_grams === "number") return Math.floor(f.stock_grams / grams);
+    if (f && typeof f.stock_kg === "number") return Math.floor((f.stock_kg * 1000) / grams);
+  }
+  return variant.stock || 0;
+}
+
 function colorsForProduct(product, card) {
   if (product.two_parts) {
     const selects = [...card.querySelectorAll(".two-part-controls select.order-variant")];
@@ -448,7 +469,7 @@ function colorsForProduct(product, card) {
   const sel = card.querySelector(".order-controls select.order-variant");
   const variant =
     product.variants.find((v) => v.id === sel?.value) ||
-    product.variants.find((v) => v.stock > 0) ||
+    product.variants.find((v) => availableForVariant(product, v) > 0) ||
     product.variants[0];
   if (!variant) return [{ hex: "#888888", finish: DEFAULT_FINISH }];
   const entry = shopFilamentEntries.find(
@@ -544,13 +565,15 @@ function orderControls(product) {
   select.className = "order-variant";
   select.setAttribute("aria-label", `Colour for ${product.name}`);
   for (const v of product.variants) {
+    const available = availableForVariant(product, v);
     const opt = document.createElement("option");
     opt.value = v.id;
-    opt.textContent = `${v.color_name} — ${v.stock} in stock`;
-    opt.disabled = v.stock === 0;
+    opt.textContent = `${v.color_name} — ${available} in stock`;
+    opt.disabled = available === 0;
     select.append(opt);
   }
-  select.disabled = product.variants.length === 0 || product.variants.every((v) => v.stock === 0);
+  select.disabled = product.variants.length === 0
+    || product.variants.every((v) => availableForVariant(product, v) === 0);
 
   const qty = document.createElement("input");
   qty.type = "number";
