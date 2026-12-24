@@ -1226,6 +1226,11 @@ const heroFilamentCount = $("heroFilamentCount");
 const heroPreviewLink = $("heroPreviewLink");
 const heroFeatureName = $("heroFeatureName");
 const heroFeaturePrice = $("heroFeaturePrice");
+const heroGrams = $("heroGrams");
+const heroGramsLabel = $("heroGramsLabel");
+const heroProgressBar = $("heroProgressBar");
+const heroPrintStatus = $("heroPrintStatus");
+const heroReplayBtn = $("heroReplayBtn");
 const heroActiveSwatch = $("heroActiveSwatch");
 const heroActiveName = $("heroActiveName");
 const heroActiveHex = $("heroActiveHex");
@@ -1236,6 +1241,7 @@ let heroFeature = null;
 let heroPart = 0;
 let heroSelected = [0, 1];
 let heroMaterials = []; // one materials array per hero mesh
+const heroPrint = { plane: null, ring: null, maxHeight: 1, progress: 1, phase: "complete", looping: false, holdUntil: 0, lastPercent: -1 };
 
 function heroFinish(index) {
   const f = shopFilamentEntries[index];
@@ -1277,6 +1283,8 @@ function updateHeroSelection() {
     ? `${a.hex} · ${b.hex}`
     : `${a.line} · ${a.hex}`;
   heroEl.style.setProperty("--hero-glow", `color-mix(in srgb, ${active.hex} 22%, transparent)`);
+  heroEl.style.setProperty("--active-hex", active.hex);
+  if (heroPrint.ring) heroPrint.ring.material.color.set(active.hex);
   [...heroSwatches.children].forEach((btn, idx) => {
     btn.setAttribute("aria-pressed", String(idx === heroSelected[twoParts ? heroPart : 0]));
   });
@@ -1309,6 +1317,10 @@ async function initHero(products) {
   heroFeaturePrice.textContent = featured.two_parts && featured.price_other_cents != null
     ? `${formatPrice(featured.price_cents)} – ${formatPrice(featured.price_other_cents)}`
     : formatPrice(featured.price_cents);
+  if (featured.grams > 0) {
+    heroGrams.textContent = `${featured.grams} g`;
+    heroGramsLabel.textContent = "filament per print";
+  }
   heroPreviewLink.href = `preview.html?product=${encodeURIComponent(featured.id)}`;
   heroPreviewLink.hidden = false;
   try {
@@ -1320,6 +1332,7 @@ async function initHero(products) {
 
     const renderer = new THREE.WebGLRenderer({ antialias: true, alpha: true });
     renderer.setPixelRatio(Math.min(window.devicePixelRatio, 2));
+    renderer.localClippingEnabled = true;
     renderer.shadowMap.enabled = true;
     renderer.shadowMap.type = THREE.PCFSoftShadowMap;
     renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -1330,11 +1343,14 @@ async function initHero(products) {
     const scene = new THREE.Scene();
     scene.environment = new THREE.PMREMGenerator(renderer).fromScene(new RoomEnvironment(), 0.04).texture;
 
+    // Keep only the layers already printed: y <= clipPlane.constant.
+    const clipPlane = new THREE.Plane(new THREE.Vector3(0, -1, 0), template.sizeY + 0.05);
     heroMaterials = [];
     const group = new THREE.Group();
     for (const geometry of template.geometries) {
       const mats = [model3dLib.makeFilamentMaterial("#9aa7b5")];
       if (featured.two_parts) mats.push(model3dLib.makeFilamentMaterial("#9aa7b5"));
+      for (const m of mats) { m.clippingPlanes = [clipPlane]; m.clipShadows = true; }
       heroMaterials.push(mats);
       const mesh = new THREE.Mesh(geometry, mats.length === 2 ? mats : mats[0]);
       mesh.position.set(-template.center.x, -template.minY, -template.center.z);
@@ -1343,7 +1359,68 @@ async function initHero(products) {
       group.add(mesh);
     }
     scene.add(group);
+
+    // Bambu-style square build plate with subtle grid + a layer-height ring.
+    const plateSize = template.radius * 2.4;
+    const plateThickness = Math.max(template.radius * 0.035, 0.02);
+    const plate = new THREE.Mesh(
+      new THREE.BoxGeometry(plateSize, plateThickness, plateSize),
+      new THREE.MeshStandardMaterial({ color: 0x1b1f26, roughness: 0.82, metalness: 0.22 }),
+    );
+    plate.position.y = -plateThickness / 2;
+    plate.receiveShadow = true;
+    scene.add(plate);
+    const grid = new THREE.GridHelper(plateSize, 16, 0x606a78, 0x333b46);
+    grid.position.y = 0.002;
+    grid.material.transparent = true;
+    grid.material.opacity = 0.45;
+    grid.material.depthWrite = false;
+    scene.add(grid);
+
+    const layerRing = new THREE.Mesh(
+      new THREE.TorusGeometry(template.radius * 0.78, Math.max(template.radius * 0.007, 0.01), 8, 72),
+      new THREE.MeshBasicMaterial({ color: 0xffffff, transparent: true, opacity: 0.8 }),
+    );
+    layerRing.rotation.x = Math.PI / 2;
+    scene.add(layerRing);
+
+    const reduceMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    Object.assign(heroPrint, {
+      plane: clipPlane,
+      ring: layerRing,
+      maxHeight: template.sizeY + 0.05,
+      progress: reduceMotion ? 1 : 0,
+      phase: reduceMotion ? "complete" : "printing",
+      looping: !reduceMotion,
+      holdUntil: 0,
+      lastPercent: -1,
+    });
+    function applyHeroPrint() {
+      const h = 0.015 + heroPrint.progress * heroPrint.maxHeight;
+      heroPrint.plane.constant = heroPrint.progress >= 1 ? heroPrint.maxHeight + 0.1 : h;
+      heroPrint.ring.visible = heroPrint.phase === "printing";
+      heroPrint.ring.position.y = h;
+      heroPrint.ring.material.opacity = 0.85 - 0.25 * heroPrint.progress;
+      const pct = Math.round(heroPrint.progress * 100);
+      heroProgressBar.style.width = `${pct}%`;
+      if (pct !== heroPrint.lastPercent) {
+        heroPrint.lastPercent = pct;
+        heroPrintStatus.textContent = heroPrint.phase === "printing"
+          ? `Printing layer… ${pct}%`
+          : "Print complete · drag to rotate";
+        heroReplayBtn.hidden = heroPrint.phase === "printing";
+      }
+    }
     renderHeroFilaments();
+    applyHeroPrint();
+
+    heroReplayBtn.addEventListener("click", () => {
+      heroPrint.looping = false;
+      heroPrint.progress = 0;
+      heroPrint.phase = "printing";
+      heroPrint.lastPercent = -1;
+      applyHeroPrint();
+    });
 
     const key = new THREE.DirectionalLight(0xffffff, 1.55);
     key.position.set(template.radius * 1.4, template.radius * 2.4, template.radius * 1.5);
@@ -1357,24 +1434,24 @@ async function initHero(products) {
     rim.position.set(-template.radius * 1.6, template.radius * 1.2, -template.radius * 1.8);
     scene.add(key, key.target, rim, new THREE.AmbientLight(0xffffff, 0.35));
 
-    const ground = new THREE.Mesh(
-      new THREE.PlaneGeometry(template.radius * 12, template.radius * 12),
-      new THREE.ShadowMaterial({ opacity: 0.38 }),
-    );
-    ground.rotation.x = -Math.PI / 2;
-    ground.receiveShadow = true;
-    scene.add(ground);
-
     const camera = new THREE.PerspectiveCamera(36, 1, Math.max(template.radius / 100, 0.05), template.radius * 120);
     camera.position.set(template.radius * 2.2, template.radius * 1.6, template.radius * 2.4);
     const controls = new OrbitControls(camera, renderer.domElement);
     controls.target.set(0, template.sizeY / 2, 0);
     controls.enableDamping = true;
     controls.enablePan = false;
-    controls.autoRotate = !window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+    controls.autoRotate = !reduceMotion;
     controls.autoRotateSpeed = 0.9;
     controls.minDistance = template.radius * 1.7;
     controls.maxDistance = template.radius * 5.5;
+    controls.addEventListener("start", () => {
+      heroPrint.looping = false;
+      if (heroPrint.phase === "printing") {
+        heroPrint.progress = 1;
+        heroPrint.phase = "complete";
+        applyHeroPrint();
+      }
+    });
     controls.update();
 
     function resizeHero() {
@@ -1386,11 +1463,30 @@ async function initHero(products) {
     }
     new ResizeObserver(resizeHero).observe(heroStage);
     resizeHero();
-    (function animateHero() {
+
+    const PRINT_SECONDS = 5.5;
+    const HOLD_SECONDS = 5;
+    let lastFrame = performance.now();
+    (function animateHero(now) {
       requestAnimationFrame(animateHero);
+      const dt = Math.min((now - lastFrame) / 1000, 0.1);
+      lastFrame = now;
+      if (heroPrint.phase === "printing") {
+        heroPrint.progress = Math.min(1, heroPrint.progress + dt / PRINT_SECONDS);
+        if (heroPrint.progress >= 1) {
+          heroPrint.phase = "complete";
+          if (heroPrint.looping) heroPrint.holdUntil = now + HOLD_SECONDS * 1000;
+        }
+        applyHeroPrint();
+      } else if (heroPrint.looping && heroPrint.holdUntil && now >= heroPrint.holdUntil) {
+        heroPrint.progress = 0;
+        heroPrint.phase = "printing";
+        heroPrint.lastPercent = -1;
+        applyHeroPrint();
+      }
       controls.update();
       renderer.render(scene, camera);
-    })();
+    })(lastFrame);
   } catch (e) {
     console.warn("hero 3D stage failed", e);
     heroStage.dataset.heroError = String(e);

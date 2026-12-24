@@ -33,16 +33,16 @@
   <div class="hero-bg" aria-hidden="true"></div>
   <div class="hero-inner">
     <div class="hero-copy">
-      <p class="eyebrow hero-eyebrow"><span class="eyebrow-dot"></span>PRINTED TO ORDER · BAMBU LAB FILAMENTS</p>
+      <p class="eyebrow hero-eyebrow"><span class="eyebrow-dot"></span>LAYER BY LAYER · BAMBU LAB FILAMENTS</p>
       <h1>See your print<br /><span class="hero-highlight">in real colour.</span></h1>
-      <p class="hero-sub">Spin the live 3D model, try a filament, and order on account. No payment at checkout — your owner settles up with you.</p>
+      <p class="hero-sub">Watch it print layer by layer, spin the finished model, try a filament, and order on account. No payment at checkout — your owner settles up with you.</p>
       <div class="hero-actions">
         <a class="primary-btn hero-cta" href="#shop">Browse the collection</a>
         <a class="ghost-btn hero-secondary" href="preview.html" id="heroPreviewLink" hidden>Open full 3D viewer <span aria-hidden="true">↗</span></a>
       </div>
       <ul class="hero-facts">
         <li><strong id="heroFilamentCount">14</strong><span>filament colours</span></li>
-        <li><strong>Made to order</strong><span>printed when you order</span></li>
+        <li><strong id="heroGrams">Made to order</strong><span id="heroGramsLabel">printed when you order</span></li>
         <li><strong>On account</strong><span>pay your owner later</span></li>
       </ul>
     </div>
@@ -50,12 +50,19 @@
     <div class="hero-showcase">
       <div class="showcase-top">
         <div>
-          <p class="eyebrow">FEATURED ITEM</p>
+          <p class="eyebrow">PRINT PREVIEW</p>
           <p class="showcase-name" id="heroFeatureName">Featured 3D model</p>
         </div>
         <span class="showcase-price" id="heroFeaturePrice"></span>
       </div>
-      <div class="hero-stage" id="heroStage" aria-label="Interactive 3D model — drag to rotate"></div>
+      <div class="hero-stage" id="heroStage" aria-label="Interactive 3D print preview — drag to rotate"></div>
+      <div class="print-progress">
+        <div class="print-progress-bar"><span id="heroProgressBar"></span></div>
+        <div class="print-progress-meta">
+          <span id="heroPrintStatus">Preparing print…</span>
+          <button type="button" class="replay-btn" id="heroReplayBtn" hidden>Replay print ↻</button>
+        </div>
+      </div>
       <div class="hero-picker">
         <div class="hero-picker-head">
           <div class="hero-active">
