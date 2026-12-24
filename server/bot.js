@@ -6,7 +6,7 @@
 // an ephemeral refusal. Set DISCORD_BOT_TOKEN on Render to enable;
 // without it the bot stays disabled and the webshop runs normally.
 //
-// Commands (all ephemeral): /ping /printqueue /debt /stock /products
+// Commands (all ephemeral): /ping /printqueue /credits /stock /products
 // /orders (with status picker) /help
 
 import {
@@ -22,6 +22,7 @@ import {
 } from "discord.js";
 import {
   buildPrintQueue as buildPrintQueueDomain,
+  setUserCredits as setUserCreditsDomain,
   fulfilmentOf,
   listShopFilamentsWithFallback,
   paymentOf,
@@ -104,7 +105,7 @@ export async function setOrderFulfilmentDb(pool, orderId, fulfilmentStatus, acto
 export async function listUsersForBot(pool) {
   const { rows } = await pool.query(
     `select u.id, u.email, u.display_name, u.role, u.email_verified_at, u.created_at,
-            coalesce(sum(case when coalesce(o.payment_status, case when o.status='paid' then 'paid' when o.status='cancelled' then 'waived' else 'unpaid' end) = 'unpaid' and coalesce(o.fulfilment_status, case when o.status='cancelled' then 'cancelled' else 'queued' end) <> 'cancelled' then o.total_cents else 0 end), 0)::int as debt_cents,
+            u.credits_cents,
             count(o.id)::int as order_count
      from public.users u
      left join public.orders o on o.user_id = u.id
@@ -113,6 +114,23 @@ export async function listUsersForBot(pool) {
      limit 100`,
   );
   return rows;
+}
+
+export async function setUserCreditsDb(pool, email, { setCents = null, deltaCents = null } = {}, actor = {}) {
+  const { rows } = await pool.query("select id, email from public.users where email = $1", [String(email).trim().toLowerCase()]);
+  if (!rows[0]) throw new Error(`No account with e-mail ${email}.`);
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const updated = await setUserCreditsDomain(client, rows[0].id, { setCents, deltaCents }, actor);
+    await client.query("COMMIT");
+    return updated;
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 export async function getUserDetail(pool, email) {
@@ -125,10 +143,8 @@ export async function getUserDetail(pool, email) {
     "select * from public.orders where user_id = $1 order by created_at desc limit 10",
     [user.id],
   );
-  const debtCents = orders
-    .filter((o) => o.status === "pending")
-    .reduce((s, o) => s + o.total_cents, 0);
-  return { user, orders, debt_cents: debtCents };
+  const creditsCents = user.credits_cents ?? 0;
+  return { user, orders, credits_cents: creditsCents };
 }
 
 export async function getProductDetail(pool, productId) {
@@ -311,13 +327,13 @@ const commands = [
   new SlashCommandBuilder().setName("ping").setDescription("Check the bot is alive"),
   new SlashCommandBuilder().setName("printqueue").setDescription("What to print, grouped per filament colour (pending + paid)"),
   new SlashCommandBuilder()
-    .setName("debt")
-    .setDescription("Outstanding debt (pending orders) per customer, or for one user")
+    .setName("credits")
+    .setDescription("Credits balances, or for one user")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail (optional — omit for everyone)").setAutocomplete(true)),
-  new SlashCommandBuilder().setName("users").setDescription("All accounts with roles and debt"),
+  new SlashCommandBuilder().setName("users").setDescription("All accounts with roles and credits"),
   new SlashCommandBuilder()
     .setName("user")
-    .setDescription("One account in detail: role, verified, debt, recent orders")
+    .setDescription("One account in detail: role, verified, credits, recent orders")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
     .setName("product")
@@ -345,13 +361,13 @@ const commands = [
     .setName("demote").setDescription("Make an owner a member (last owner is protected)")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
-    .setName("paid").setDescription("Mark an order as paid (clears its debt)")
+    .setName("paid").setDescription("Mark an order as paid (legacy unpaid orders)")
     .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
     .setName("cancelorder").setDescription("Cancel an order (restocks + refunds filament)")
     .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
-    .setName("reopenorder").setDescription("Reopen a paid order as pending (debt again)")
+    .setName("reopenorder").setDescription("Reopen a paid order as unpaid (refunds its credits)")
     .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
     .setName("printing").setDescription("Mark an order as printing (fulfilment)")
@@ -363,7 +379,7 @@ const commands = [
     .setName("collected").setDescription("Mark an order as collected (fulfilment)")
     .addStringOption((o) => o.setName("order").setDescription("Order").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
-    .setName("cancelpending").setDescription("Cancel ALL pending orders of a user (forgives their debt)")
+    .setName("cancelpending").setDescription("Cancel ALL unpaid orders of a user")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true)),
   new SlashCommandBuilder()
     .setName("setprice")
@@ -426,41 +442,63 @@ async function handlePrintQueue(interaction, pool) {
   return interaction.reply({ embeds: [embed], ephemeral: true });
 }
 
-async function handleDebt(interaction, pool) {
+async function handleCredits(interaction, pool) {
   const onlyEmail = interaction.options.getString("user");
   if (onlyEmail) {
     return replyResult(interaction, async () => {
-      const { user, orders, debt_cents } = await getUserDetail(pool, onlyEmail);
-      const pending = orders.filter((o) => o.status === "pending");
-      const lines = pending.length
-        ? pending.map((o) => `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} (${o.status})`).join("\n")
-        : "No pending orders.";
-      return `**${user.display_name || user.email}** (${user.email}) owes **${fmtEUR(debt_cents)}**.\n${lines}`;
+      const { user, orders, credits_cents } = await getUserDetail(pool, onlyEmail);
+      const recent = orders.slice(0, 5).length
+        ? orders.slice(0, 5).map((o) => `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} (${paymentOf(o)}/${fulfilmentOf(o)})`).join("\n")
+        : "No orders yet.";
+      return `**${user.display_name || user.email}** (${user.email}) has **${fmtEUR(credits_cents)}** in credits.\n${recent}`;
     });
   }
   const { rows } = await pool.query(
-    `select u.email, u.display_name, coalesce(sum(o.total_cents),0)::int as debt_cents, count(*)::int as orders
-     from public.orders o join public.users u on u.id = o.user_id
-     where coalesce(o.payment_status, case when o.status='paid' then 'paid' when o.status='cancelled' then 'waived' else 'unpaid' end) = 'unpaid'
-       and coalesce(o.fulfilment_status, case when o.status='cancelled' then 'cancelled' else 'queued' end) <> 'cancelled'
-     group by u.id, u.email, u.display_name
-     order by debt_cents desc limit 15`,
+    `select email, display_name, credits_cents
+     from public.users
+     where coalesce(credits_cents, 0) > 0
+     order by credits_cents desc limit 15`,
   );
-  const embed = new EmbedBuilder().setTitle("Outstanding debt").setColor(0xb3261e);
+  const embed = new EmbedBuilder().setTitle("Credits balances").setColor(0x2e7d32);
   if (!rows.length) {
-    embed.setDescription("No outstanding debt. 🎉");
+    embed.setDescription("Nobody has credits yet — top someone up with `/givecredits <user> <amount>`.");
   } else {
-    const total = rows.reduce((s, r) => s + r.debt_cents, 0);
-    embed.setDescription(`**Total owed: ${fmtEUR(total)}**`);
+    const total = rows.reduce((sum, r) => sum + r.credits_cents, 0);
+    embed.setDescription(`**Total credits outstanding: ${fmtEUR(total)}**`);
     for (const r of rows) {
       embed.addFields({
         name: r.display_name || r.email,
-        value: `${fmtEUR(r.debt_cents)} · ${r.orders} pending order${r.orders === 1 ? "" : "s"}`,
+        value: `${fmtEUR(r.credits_cents)} credits`,
       });
     }
   }
   return interaction.reply({ embeds: [embed], ephemeral: true });
 }
+
+async function handleGiveCredits(interaction, pool) {
+  const email = interaction.options.getString("user", true);
+  const amount = interaction.options.getNumber("amount", true);
+  return replyResult(interaction, async () => {
+    const updated = await setUserCreditsDb(pool, email, {
+      deltaCents: Math.round(amount * 100),
+    }, { type: "discord", id: interaction.user?.id });
+    return `**${updated.email}** now has **${fmtEUR(updated.credits_cents)}** in credits.`;
+  });
+}
+
+async function handleSetCredits(interaction, pool) {
+  const email = interaction.options.getString("user", true);
+  const amount = interaction.options.getNumber("amount", true);
+  return replyResult(interaction, async () => {
+    const updated = await setUserCreditsDb(pool, email, {
+      setCents: Math.round(amount * 100),
+    }, { type: "discord", id: interaction.user?.id });
+    return `**${updated.email}** credits set to **${fmtEUR(updated.credits_cents)}**.`;
+  });
+}
+
+// Back-compat alias (the old /debt command name).
+const handleDebt = handleCredits;
 
 async function handleUsers(interaction, pool) {
   const users = await listUsersForBot(pool);
@@ -471,7 +509,7 @@ async function handleUsers(interaction, pool) {
     for (const u of users.slice(0, 25)) {
       embed.addFields({
         name: `${u.display_name || u.email} — ${u.role}`,
-        value: `${u.email} · ${u.email_verified_at ? "verified" : "unconfirmed"} · debt ${fmtEUR(u.debt_cents)} · ${u.order_count} order(s)`,
+        value: `${u.email} · ${u.email_verified_at ? "verified" : "unconfirmed"} · credits ${fmtEUR(u.credits_cents || 0)} · ${u.order_count} order(s)`,
       });
     }
     if (users.length > 25) embed.setFooter({ text: `…and ${users.length - 25} more — use /user <email> for one account` });
@@ -482,7 +520,7 @@ async function handleUsers(interaction, pool) {
 async function handleUser(interaction, pool) {
   const email = interaction.options.getString("user", true);
   return replyResult(interaction, async () => {
-    const { user, orders, debt_cents } = await getUserDetail(pool, email);
+    const { user, orders, credits_cents } = await getUserDetail(pool, email);
     const recent = orders.length
       ? orders.map((o) =>
           `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} · ${o.status} · ${new Date(o.created_at).toLocaleDateString("en-GB")}`).join("\n")
@@ -491,7 +529,7 @@ async function handleUser(interaction, pool) {
       `**${user.display_name || user.email}**`,
       `E-mail: ${user.email}`,
       `Role: **${user.role}** · Verified: ${user.email_verified_at ? "yes" : "no"} · Member since ${new Date(user.created_at).toLocaleDateString("en-GB")}`,
-      `Outstanding debt: **${fmtEUR(debt_cents)}**`,
+      `Credits: **${fmtEUR(credits_cents)}**`,
       "",
       "**Recent orders**",
       recent,
@@ -712,7 +750,7 @@ async function handleCancelPending(interaction, pool) {
       forgiven += o.total_cents;
     }
     return pending.length
-      ? `Cancelled ${pending.length} pending order(s) for ${email} — ${fmtEUR(forgiven)} of debt forgiven.`
+      ? `Cancelled ${pending.length} unpaid order(s) for ${email} — ${fmtEUR(forgiven)} forgiven (credits-paid orders were refunded).`
       : `${email} has no pending orders.`;
   });
 }
@@ -892,7 +930,10 @@ export async function startDiscordBot(pool) {
         switch (interaction.commandName) {
           case "ping": return interaction.reply({ content: `Pong! Latency ${client.ws.ping}ms`, ephemeral: true });
           case "printqueue": return handlePrintQueue(interaction, pool);
+          case "credits": return handleCredits(interaction, pool);
           case "debt": return handleDebt(interaction, pool);
+          case "givecredits": return handleGiveCredits(interaction, pool);
+          case "setcredits": return handleSetCredits(interaction, pool);
           case "stock": return handleStock(interaction, pool);
           case "products": return handleProducts(interaction, pool);
           case "orders": return handleOrders(interaction, pool);
@@ -920,22 +961,23 @@ export async function startDiscordBot(pool) {
                 "**Owner commands — read**",
                 "`/printqueue` — grouped per colour, total grams, pending+paid",
                 "`/orders` — recent orders, pick one to change status",
-                "`/debt` — who owes what",
+                "`/credits` — who has how many credits",
                 "`/stock` — shop filament kilos",
                 "`/products` — items, prices, grams, stock",
                 "",
                 "**Owner commands — read details**",
-                "`/users` — all accounts with roles + debt",
-                "`/user <user>` — one account: role, verified, debt, recent orders",
+                "`/users` — all accounts with roles + credits",
+                "`/user <user>` — one account: role, verified, credits, recent orders",
                 "`/product <product>` — variants/stock, thumbnail, model file, grams",
                 "`/order <order>` — one order: buyer, parts/colours, grams, status",
-                "`/debt [user]` — everyone, or just that user",
+                "`/credits [user]` — everyone with credits, or just that user",
+                "`/givecredits <user> <amount>` · `/setcredits <user> <amount>` — top up / set credits",
                 "",
                 "**Owner commands — edit**",
                 "`/setrole <user> <role>` · `/promote <user>` · `/demote <user>`",
                 "`/paid <order>` · `/cancelorder <order>` · `/reopenorder <order>`",
                 "`/printing <order>` · `/ready <order>` · `/collected <order>` — fulfilment (ready notifies buyer)",
-                "`/cancelpending <user>` — forgive all of a user's debt",
+                "`/cancelpending <user>` — cancel all of a user's unpaid orders",
                 "`/setprice <product> <price> [price_other]`",
                 "`/setstock <product> <color> <stock>` — variant stock",
                 "`/setfilamentstock <filament> <kg>` — filament kilos",

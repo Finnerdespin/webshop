@@ -36,7 +36,7 @@
     <div class="hero-copy">
       <p class="eyebrow hero-eyebrow"><span class="eyebrow-dot"></span>LAYER BY LAYER · BAMBU LAB FILAMENTS</p>
       <h1>See your print<br /><span class="hero-highlight">in real colour.</span></h1>
-      <p class="hero-sub">Watch it print layer by layer, spin the finished model, try a filament, and order on account. No payment at checkout — your owner settles up with you.</p>
+      <p class="hero-sub">Watch it print layer by layer, spin the finished model, try a filament, and pay with credits at checkout.</p>
       <div class="hero-actions">
         <a class="primary-btn hero-cta" href="#shop">Browse the collection</a>
         <a class="ghost-btn hero-secondary" href="preview.html" id="heroPreviewLink" hidden>Open full 3D viewer <span aria-hidden="true">↗</span></a>
@@ -44,7 +44,7 @@
       <ul class="hero-facts">
         <li><strong id="heroFilamentCount">14</strong><span>filament colours</span></li>
         <li><strong id="heroGrams">Made to order</strong><span id="heroGramsLabel">printed when you order</span></li>
-        <li><strong>On account</strong><span>pay your owner later</span></li>
+        <li><strong>With credits</strong><span>top up via an owner</span></li>
       </ul>
     </div>
 
@@ -109,6 +109,7 @@
       </div>
       <div id="cartItems"></div>
       <p class="muted small empty-state" id="cartEmpty">Your cart is empty.</p>
+      <p class="muted small" id="cartCreditsHint"></p>
       <div class="cart-foot">
         <p class="cart-total-row"><span>Total</span><strong id="cartTotal">€ 0,00</strong></p>
         <div class="cart-actions">
@@ -126,7 +127,7 @@
       <div class="auth-intro">
         <p class="eyebrow">YOUR ACCOUNT</p>
         <h2>Log in to order</h2>
-        <p class="muted small">Orders go on your account balance — no payment at checkout.</p>
+        <p class="muted small">Orders are paid with credits — top up via an owner, then check out.</p>
       </div>
       <div class="tabs" role="tablist" aria-label="Sign in or create account">
         <button id="tabLogin" class="tab active" type="button" role="tab" aria-selected="true" aria-controls="loginForm">Log in</button>
@@ -193,10 +194,10 @@
         </div>
 
         <div class="account-orders panel">
-          <div class="debt-card">
-            <p class="eyebrow">OUTSTANDING BALANCE</p>
-            <p class="debt-amount" id="debtAmount">€ 0,00</p>
-            <p class="muted small">Pending orders are added here. Your owner marks them paid.</p>
+          <div class="credits-card">
+            <p class="eyebrow">CREDITS BALANCE</p>
+            <p class="credits-amount" id="creditsAmount">€ 0,00</p>
+            <p class="muted small">Orders are paid from your credits at checkout — you need enough credits to order. Ask an owner to top you up.</p>
           </div>
           <h3 class="account-subhead">Your orders</h3>
           <div id="myOrdersList"></div>
@@ -224,7 +225,7 @@
         </div>
 
         <div class="admin-pane" data-admin-pane="orders" hidden>
-          <p class="muted small">All orders, newest first. Pending = debt owed; cancelling restocks the item.</p>
+          <p class="muted small">All orders, newest first. Orders are paid with credits at checkout; cancelling refunds them.</p>
           <div id="ownerOrdersList"></div>
           <p class="auth-msg" id="ownerOrdersMsg" role="status" aria-live="polite"></p>
         </div>

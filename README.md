@@ -63,9 +63,15 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 - Catalogue management (owner): `PATCH /api/products/:id` edits fields, replaces/removes the model file (`fileName`/`fileBase64`, `removeFile: true`) and archives/restores (`archived: true/false`); `PATCH /api/products/:id/variants/:variantId` edits a variant (colour/stock/archive). Archived products/variants disappear from `GET /api/products` (owners can pass `?include_archived=1`) and can no longer be ordered. `GET /api/audit-logs` (owner) lists `audit_logs`.
 - Reliability: `GET /api/health` is a liveness check; `GET /api/ready` verifies the database. Auth endpoints are rate-limited per IP+account (429 + `Retry-After`), passwords need 10+ characters, changing/resetting a password revokes other sessions, expired sessions/tokens/rate-limit buckets are cleaned up daily, and model files are served with ETag/`Cache-Control: immutable` (304 on `If-None-Match`). Shared logic lives in `server/domain.js` (used by both HTTP API and Discord bot) and notifications in `server/notify.js`.
 
-## Orders & debt
+## Credits (instead of debt)
 
-- Any logged-in user can order a variant from the shop (`POST /api/orders`); stock decrements atomically and overselling is rejected. New orders start as `pending`, which counts as debt: the account view shows the outstanding total (sum of pending orders) plus the user's order history, and `GET /api/auth/me` includes `debt_cents`.
+- Every user has a prepaid **credits** balance (`users.credits_cents`, starts at € 0). Checkout and direct ordering require enough credits — otherwise the API returns `402 insufficient_credits` and nothing is deducted. A successful order is immediately `paid` with credits and records `credits_paid_cents`; cancelling (or reopening to unpaid) refunds them.
+- Owners top users up in the web panel (Users tab → “Add credits”) or via `PATCH /api/auth/users/:id/credits` (`{delta_cents}` adjusts, `{credits_cents}` sets), and via Discord `/givecredits` / `/setcredits`. `/credits [user]` shows balances (the old `/debt` name is kept as an alias in the bot dispatch).
+- Legacy unpaid orders (created before credits, none outstanding at migration time) can still be marked paid/waived by an owner with `credits_paid_cents = 0`.
+
+## Orders
+
+- Any logged-in user can order a variant from the shop (`POST /api/orders`); stock decrements atomically and overselling is rejected. New orders are paid with credits at checkout (see Credits above): the account view shows the credits balance plus the user's order history, and `GET /api/auth/me` includes `credits_cents`.
 - The owner manages all orders from the account view (`GET /api/orders` returns every order for owners, only your own for members): mark paid, reopen as pending, or cancel — cancelling restocks the variant and cancelled orders are terminal. Cooling-off payment/checkout is intentionally not built yet; “paid” is a manual owner action.
 - Two-part products (e.g. Spiral Fidget Cone) are ordered with `parts: [{lineId, colorName} × 2]` chosen from the shop filaments: price is `price_cents` when both parts are PLA Basic, otherwise `price_other_cents`. Each part deducts its own grams from its filament's kilo stock (refunded on cancel), and the 3D preview splits the model into its two shells with an independent colour picker per part.
 - **Print queue (owner):** `GET /api/orders/print-queue` aggregates pending + paid orders per filament colour — two-part orders count per part — with total grams per colour and the individual items (buyer, quantity, status) behind each total. Shown at the top of the owner panel.
@@ -75,6 +81,7 @@ Supabase is used as the Postgres database only (project `Webshop`, `tgyvkchyzyxf
 - `20261223210000_two_part_products.sql` — two-part products: `price_other_cents` (non-Basic price), `two_parts`, per-part grams, and per-part colour/consumption columns on orders.
 - `20261224130000_backend_hardening.sql` — fulfilment/payment split on orders (with legacy `status` kept in sync), normalised `shop_filaments` + `filament_stock_movements` ledger (backfilled from the JSON setting), `audit_logs`, DB rate limits, product/variant archiving, `estimated_minutes`, model-file SHA-256/size, and supporting indexes.
 - `20261224140000_cart.sql` — persistent `carts` (one per user) + `cart_items` with merge-on-re-add unique indexes for single and two-part items.
+- `20261224150000_credits.sql` — prepaid credits instead of debt: `users.credits_cents` balance + `orders.credits_paid_cents` snapshot (refunded on cancel/reopen).
 
 ## Shop-wide filaments
 

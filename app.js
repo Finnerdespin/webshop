@@ -33,9 +33,9 @@ const els = {
   addVariantBtn: $("addVariantBtn"), addProductBtn: $("addProductBtn"),
   shopMsg: $("shopMsg"), shopEmpty: $("shopEmpty"), productGrid: $("productGrid"),
   productFile: $("productFile"), productFileInfo: $("productFileInfo"),
-  orderMsg: $("orderMsg"), debtAmount: $("debtAmount"),
+  orderMsg: $("orderMsg"), creditsAmount: $("creditsAmount"),
   cartSection: $("cartSection"), cartItems: $("cartItems"), cartEmpty: $("cartEmpty"),
-  cartTotal: $("cartTotal"), cartMsg: $("cartMsg"), cartCount: $("cartCount"),
+  cartTotal: $("cartTotal"), cartMsg: $("cartMsg"), cartCount: $("cartCount"), cartCreditsHint: $("cartCreditsHint"),
   cartNavLink: $("cartNavLink"), checkoutBtn: $("checkoutBtn"), clearCartBtn: $("clearCartBtn"),
   myOrdersList: $("myOrdersList"), ownerOrdersList: $("ownerOrdersList"),
   ownerOrdersMsg: $("ownerOrdersMsg"), printQueueList: $("printQueueList"),
@@ -51,6 +51,7 @@ const els = {
 let currentUser = null;
 let resetToken = "";
 let shopFilamentEntries = [];
+let creditsBalance = 0;
 
 function getToken() {
   return localStorage.getItem(TOKEN_KEY) || "";
@@ -159,7 +160,8 @@ async function loadUsers() {
     label.textContent =
       (u.display_name ? `${u.display_name} · ` : "") +
       u.email +
-      (u.email_verified_at ? "" : " · unconfirmed");
+      (u.email_verified_at ? "" : " · unconfirmed") +
+      ` · ${formatPrice(u.credits_cents || 0)} credits`;
 
     const select = document.createElement("select");
     select.className = "role-select";
@@ -173,7 +175,21 @@ async function loadUsers() {
     }
     select.addEventListener("change", () => setUserRole(u, select));
 
-    row.append(label, select);
+    const creditsInput = document.createElement("input");
+    creditsInput.type = "number";
+    creditsInput.className = "credits-input";
+    creditsInput.min = "0";
+    creditsInput.step = "0.01";
+    creditsInput.inputMode = "decimal";
+    creditsInput.placeholder = "€ top-up";
+    creditsInput.setAttribute("aria-label", `Credit amount in euros for ${u.email}`);
+    const creditsBtn = document.createElement("button");
+    creditsBtn.type = "button";
+    creditsBtn.className = "ghost-btn";
+    creditsBtn.textContent = "Add credits";
+    creditsBtn.addEventListener("click", () => addUserCredits(u, creditsInput, creditsBtn));
+
+    row.append(label, creditsInput, creditsBtn, select);
     els.usersList.append(row);
   }
 }
@@ -195,6 +211,30 @@ async function setUserRole(user, select) {
     setMsg(els.usersMsg, err.message, "error");
     select.disabled = false;
     select.value = user.role;
+  }
+}
+
+async function addUserCredits(user, input, btn) {
+  const amount = Number(input.value);
+  if (!Number.isFinite(amount) || amount <= 0) {
+    return setMsg(els.usersMsg, "Enter a credit amount in euros (above 0).", "error");
+  }
+  btn.disabled = true;
+  setMsg(els.usersMsg, "Adding credits…");
+  try {
+    const data = await api(`/users/${encodeURIComponent(user.id)}/credits`, {
+      method: "PATCH",
+      auth: true,
+      body: { delta_cents: Math.round(amount * 100) },
+    });
+    setMsg(els.usersMsg, `${data.user.email} now has ${formatPrice(data.user.credits_cents)} in credits.`, "ok");
+    input.value = "";
+    await loadUsers().catch(() => {});
+    if (currentUser?.id === user.id) loadMyOrders().catch(() => {});
+  } catch (err) {
+    setMsg(els.usersMsg, err.message, "error");
+  } finally {
+    btn.disabled = false;
   }
 }
 
@@ -657,7 +697,14 @@ function renderCart(cart) {
   els.cartItems.replaceChildren();
   els.cartEmpty.hidden = items.length > 0;
   els.cartTotal.textContent = formatPrice(cart?.total_cents || 0);
-  els.checkoutBtn.disabled = !items.length || items.some((i) => i.unavailable);
+  const totalCents = cart?.total_cents || 0;
+  const enoughCredits = creditsBalance >= totalCents;
+  els.checkoutBtn.disabled = !items.length || items.some((i) => i.unavailable) || !enoughCredits;
+  els.cartCreditsHint.textContent = items.length
+    ? enoughCredits
+      ? `Your credits: ${formatPrice(creditsBalance)}`
+      : `Not enough credits: you have ${formatPrice(creditsBalance)}, this cart costs ${formatPrice(totalCents)}. Ask an owner to top you up.`
+    : "";
   els.clearCartBtn.disabled = !items.length;
 
   for (const item of items) {
@@ -742,7 +789,7 @@ async function checkoutCart() {
     const orderCount = data.orders?.length || 0;
     setMsg(
       els.cartMsg,
-      `Order placed — ${orderCount} item${orderCount === 1 ? "" : "s"} totalling ${formatPrice(data.total_cents || 0)} added to your debt.`,
+      `Order placed — ${orderCount} item${orderCount === 1 ? "" : "s"} paid with your credits (${formatPrice(data.total_cents || 0)}).`,
       "ok",
     );
     setMsg(els.orderMsg, "Order placed. See “Your orders” below.", "ok");
@@ -820,16 +867,19 @@ function orderRow(order, { withBuyer = false, statusSelect = false } = {}) {
 async function loadMyOrders() {
   if (!currentUser) return;
   const data = await ordersFetch("GET", "/api/orders");
-  els.debtAmount.textContent = formatPrice(data.debt_cents || 0);
+  creditsBalance = data.credits_cents || 0;
+  els.creditsAmount.textContent = formatPrice(creditsBalance);
   els.myOrdersList.replaceChildren();
   if (!data.orders.length) {
     const p = document.createElement("p");
     p.className = "muted small";
     p.textContent = "No orders yet.";
     els.myOrdersList.append(p);
+    loadCart().catch(() => {});
     return;
   }
   for (const order of data.orders) els.myOrdersList.append(orderRow(order));
+  loadCart().catch(() => {});
 }
 
 async function loadOwnerOrders() {

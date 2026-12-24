@@ -31,6 +31,7 @@ import {
   insertAudit,
   listShopFilamentsWithFallback,
   paymentOf,
+  setUserCredits,
   syncFilamentMirror,
   transitionOrder,
   upsertShopFilaments,
@@ -187,6 +188,7 @@ function publicUser(row) {
     email: row.email,
     display_name: row.display_name ?? null,
     role: row.role ?? "member",
+    credits_cents: row.credits_cents ?? 0,
     email_verified_at: row.email_verified_at ?? null,
     created_at: row.created_at,
   };
@@ -424,7 +426,7 @@ async function handleConfirm(req, res, url) {
 async function handleMe(req, res) {
   const user = await getSessionUser(req);
   if (!user) return sendJson(req, res, { error: "Not logged in." }, 401);
-  return sendJson(req, res, { user: { ...publicUser(user), debt_cents: await debtForUser(user.id) } });
+  return sendJson(req, res, { user: { ...publicUser(user), credits_cents: await creditsForUser(user.id) } });
 }
 
 async function handleProfile(req, res) {
@@ -978,21 +980,40 @@ function publicOrder(row) {
     paid_at: row.paid_at ?? null,
     cancelled_at: row.cancelled_at ?? null,
     waived_at: row.waived_at ?? null,
+    credits_paid_cents: row.credits_paid_cents ?? 0,
     created_at: row.created_at,
     updated_at: row.updated_at ?? null,
   };
 }
 
-async function debtForUser(userId) {
+async function creditsForUser(userId) {
   const { rows } = await pool.query(
-    `select coalesce(sum(total_cents), 0)::int as debt_cents from public.orders
-     where user_id = $1
-       and coalesce(payment_status, case when status = 'paid' then 'paid'
-                                         when status = 'cancelled' then 'waived' else 'unpaid' end) = 'unpaid'
-       and coalesce(fulfilment_status, case when status = 'cancelled' then 'cancelled' else 'queued' end) <> 'cancelled'`,
-    [userId],
+    "select credits_cents from public.users where id = $1", [userId],
   );
-  return rows[0].debt_cents;
+  return rows[0]?.credits_cents ?? 0;
+}
+
+async function lockUserCredits(client, userId) {
+  const { rows } = await client.query(
+    "select credits_cents from public.users where id = $1 for update", [userId],
+  );
+  return rows[0]?.credits_cents ?? 0;
+}
+
+async function deductUserCredits(client, userId, amountCents) {
+  const { rows } = await client.query(
+    "update public.users set credits_cents = credits_cents - $1 where id = $2 returning credits_cents",
+    [amountCents, userId],
+  );
+  return rows[0]?.credits_cents ?? 0;
+}
+
+function insufficientCreditsError(needCents, haveCents) {
+  const fmt = (c) => `€ ${(c / 100).toFixed(2).replace(".", ",")}`;
+  return domainError(
+    `Not enough credits: this order costs ${fmt(needCents)}, you have ${fmt(haveCents)}. Ask an owner to top you up.`,
+    402,
+  );
 }
 
 async function handleCreateOrder(req, res) {
@@ -1014,7 +1035,7 @@ async function handleCreateOrder(req, res) {
   if (idempotencyKey) {
     const existing = await findOrderByIdempotency(user.id, idempotencyKey);
     if (existing && existing.product_id === productId && existing.variant_id === variantId && existing.quantity === quantity) {
-      return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+      return sendJson(req, res, { order: publicOrder(existing), credits_cents: await creditsForUser(user.id), idempotent_replay: true }, 200);
     }
     if (existing) {
       return sendJson(req, res, { error: "This idempotency key was already used for a different order." }, 409);
@@ -1024,6 +1045,7 @@ async function handleCreateOrder(req, res) {
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const creditsCents = await lockUserCredits(client, user.id);
     const { rows } = await client.query(
       `select p.name as product_name, p.price_cents, p.grams, p.estimated_minutes,
               p.archived_at as product_archived_at,
@@ -1045,6 +1067,10 @@ async function handleCreateOrder(req, res) {
       await client.query("ROLLBACK");
       return;
     }
+    if (creditsCents < variant.price_cents * quantity) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: insufficientCreditsError(variant.price_cents * quantity, creditsCents).message, code: "insufficient_credits", credits_cents: creditsCents }, 402);
+    }
     await client.query("update public.product_variants set stock = stock - $1 where id = $2", [quantity, variantId]);
 
     // Matching tracked shop filament (by colour name, legacy behaviour).
@@ -1061,13 +1087,14 @@ async function handleCreateOrder(req, res) {
     const { rows: orows } = await client.query(
       `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
          unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,
-         fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
-       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued','unpaid','pending',$13,$14) returning *`,
+         fulfilment_status, payment_status, status, estimated_minutes, idempotency_key, paid_at, credits_paid_cents)
+       values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued','paid','paid',$13,$14, now(), $15) returning *`,
       [
         user.id, productId, variantId, variant.product_name, variant.color_name, variant.color_hex,
         variant.price_cents, quantity, variant.price_cents * quantity,
         match?.line_id ?? null, match ? (match.color_name || match.name) : null, filamentGrams,
         (variant.estimated_minutes || 0) * quantity, idempotencyKey,
+        variant.price_cents * quantity,
       ],
     );
     const order = orows[0];
@@ -1082,20 +1109,21 @@ async function handleCreateOrder(req, res) {
       deductedFilament = r.filament;
       await syncFilamentMirror(client);
     }
+    await deductUserCredits(client, user.id, order.total_cents);
     await insertAudit(client, {
       actorType: "user", actorId: user.id, action: "order.created",
       entityType: "order", entityId: order.id, after: publicOrder(order),
-      metadata: { actorEmail: user.email, idempotencyKey },
+      metadata: { actorEmail: user.email, idempotencyKey, creditsPaidCents: order.total_cents },
     });
     await client.query("COMMIT");
     if (deductedFilament) notifyLowFilament(deductedFilament).catch(() => {});
-    return sendJson(req, res, { order: publicOrder(order), debt_cents: await debtForUser(user.id) }, 201);
+    return sendJson(req, res, { order: publicOrder(order), credits_cents: await creditsForUser(user.id) }, 201);
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     if (e.code === "23505" && idempotencyKey) {
       const existing = await findOrderByIdempotency(user.id, idempotencyKey);
       if (existing) {
-        return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+        return sendJson(req, res, { order: publicOrder(existing), credits_cents: await creditsForUser(user.id), idempotent_replay: true }, 200);
       }
     }
     if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
@@ -1119,13 +1147,14 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
   if (idempotencyKey) {
     const existing = await findOrderByIdempotency(user.id, idempotencyKey);
     if (existing) {
-      return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+      return sendJson(req, res, { order: publicOrder(existing), credits_cents: await creditsForUser(user.id), idempotent_replay: true }, 200);
     }
   }
 
   const client = await pool.connect();
   try {
     await client.query("BEGIN");
+    const creditsCents = await lockUserCredits(client, user.id);
     const { rows: prows } = await client.query("select * from public.products where id = $1 for update", [productId]);
     const product = prows[0];
     if (!product) {
@@ -1174,6 +1203,10 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
       await client.query("ROLLBACK");
       return;
     }
+    if (creditsCents < unitPrice * quantity) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: insufficientCreditsError(unitPrice * quantity, creditsCents).message, code: "insufficient_credits", credits_cents: creditsCents }, 402);
+    }
     const partGrams = [product.part1_grams || 0, product.part2_grams || 0];
     // Pre-check tracked stock for a clear part-specific error.
     for (let i = 0; i < 2; i++) {
@@ -1189,8 +1222,8 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
       `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex, unit_price_cents, quantity, total_cents,
         filament_line_id, filament_name, filament_grams,
         part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex, part1_grams, part2_grams,
-        fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
-       values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,'queued','unpaid','pending',$20,$21) returning *`,
+        fulfilment_status, payment_status, status, estimated_minutes, idempotency_key, paid_at, credits_paid_cents)
+       values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,'queued','paid','paid',$20,$21, now(), $22) returning *`,
       [
         user.id, productId, product.name,
         `${parts[0].name} + ${parts[1].name}`, parts[0].hex,
@@ -1200,6 +1233,7 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
         parts[1].line_id, parts[1].name, parts[1].hex,
         partGrams[0] * quantity, partGrams[1] * quantity,
         (product.estimated_minutes || 0) * quantity, idempotencyKey,
+        unitPrice * quantity,
       ],
     );
     const order = orows[0];
@@ -1229,20 +1263,21 @@ async function handleCreateTwoPartOrder(req, res, user, body, quantity) {
       order.part2_grams = consumed[1];
       await syncFilamentMirror(client);
     }
+    await deductUserCredits(client, user.id, unitPrice * quantity);
     await insertAudit(client, {
       actorType: "user", actorId: user.id, action: "order.created",
       entityType: "order", entityId: order.id, after: publicOrder(order),
-      metadata: { actorEmail: user.email, idempotencyKey },
+      metadata: { actorEmail: user.email, idempotencyKey, creditsPaidCents: unitPrice * quantity },
     });
     await client.query("COMMIT");
     for (const f of deductedFilaments) notifyLowFilament(f).catch(() => {});
-    return sendJson(req, res, { order: publicOrder(order), debt_cents: await debtForUser(user.id) }, 201);
+    return sendJson(req, res, { order: publicOrder(order), credits_cents: await creditsForUser(user.id) }, 201);
   } catch (e) {
     await client.query("ROLLBACK").catch(() => {});
     if (e.code === "23505" && idempotencyKey) {
       const existing = await findOrderByIdempotency(user.id, idempotencyKey);
       if (existing) {
-        return sendJson(req, res, { order: publicOrder(existing), debt_cents: await debtForUser(user.id), idempotent_replay: true }, 200);
+        return sendJson(req, res, { order: publicOrder(existing), credits_cents: await creditsForUser(user.id), idempotent_replay: true }, 200);
       }
     }
     if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
@@ -1269,7 +1304,7 @@ async function handleListOrders(req, res) {
       );
   return sendJson(req, res, {
     orders: rows.map(publicOrder),
-    debt_cents: await debtForUser(user.id),
+    credits_cents: await creditsForUser(user.id),
     is_owner: isOwner,
   });
 }
@@ -1967,7 +2002,7 @@ async function handleCheckoutCart(req, res) {
       return sendJson(req, res, {
         ...payload, orders: replay.map(publicOrder),
         total_cents: replay.reduce((s, o) => s + o.total_cents, 0),
-        debt_cents: await debtForUser(user.id), idempotent_replay: true,
+        credits_cents: await creditsForUser(user.id), idempotent_replay: true,
       }, 200);
     }
   }
@@ -1995,6 +2030,11 @@ async function handleCheckoutCart(req, res) {
     if (totalCents > MAX_ORDER_TOTAL_CENTS) {
       await client.query("ROLLBACK");
       return sendJson(req, res, { error: "That order total is too large." }, 400);
+    }
+    const creditsCents = await lockUserCredits(client, user.id);
+    if (creditsCents < totalCents) {
+      await client.query("ROLLBACK");
+      return sendJson(req, res, { error: insufficientCreditsError(totalCents, creditsCents).message, code: "insufficient_credits", credits_cents: creditsCents }, 402);
     }
 
     for (let idx = 0; idx < itemRows.length; idx++) {
@@ -2026,15 +2066,15 @@ async function handleCheckoutCart(req, res) {
           `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
              unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,
              part1_line_id, part1_name, part1_hex, part2_line_id, part2_name, part2_hex, part1_grams, part2_grams,
-             fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
+             fulfilment_status, payment_status, status, estimated_minutes, idempotency_key, paid_at, credits_paid_cents)
            values ($1,$2,null,$3,$4,$5,$6,$7,$8,$9,$10,0,$11,$12,$13,$14,$15,$16,$17,$18,
-             'queued','unpaid','pending',$19,$20) returning *`,
+             'queued','paid','paid',$19,$20, now(), $21) returning *`,
           [user.id, product.id, product.name, `${parts[0].name} + ${parts[1].name}`, parts[0].hex,
            unitPrice, quantity, unitPrice * quantity, parts[0].line_id, parts[0].name,
            parts[0].line_id, parts[0].name, parts[0].hex,
            parts[1].line_id, parts[1].name, parts[1].hex,
            partGrams[0] * quantity, partGrams[1] * quantity,
-           (product.estimated_minutes || 0) * quantity, orderKey],
+           (product.estimated_minutes || 0) * quantity, orderKey, unitPrice * quantity],
         );
         const order = orows[0];
         const consumed = [0, 0];
@@ -2094,12 +2134,13 @@ async function handleCheckoutCart(req, res) {
         const { rows: orows } = await client.query(
           `insert into public.orders (user_id, product_id, variant_id, product_name, color_name, color_hex,
              unit_price_cents, quantity, total_cents, filament_line_id, filament_name, filament_grams,
-             fulfilment_status, payment_status, status, estimated_minutes, idempotency_key)
-           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued','unpaid','pending',$13,$14) returning *`,
+             fulfilment_status, payment_status, status, estimated_minutes, idempotency_key, paid_at, credits_paid_cents)
+           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,'queued','paid','paid',$13,$14, now(), $15) returning *`,
           [user.id, item.product_id, item.variant_id, variant.product_name, variant.color_name, variant.color_hex,
            variant.price_cents, quantity, variant.price_cents * quantity,
            match?.line_id ?? null, match ? (match.color_name || match.name) : null, filamentGrams,
-           (variant.estimated_minutes || 0) * quantity, orderKey],
+           (variant.estimated_minutes || 0) * quantity, orderKey,
+           variant.price_cents * quantity],
         );
         const order = orows[0];
         if (match && filamentGrams > 0) {
@@ -2118,6 +2159,7 @@ async function handleCheckoutCart(req, res) {
       }
     }
 
+    await deductUserCredits(client, user.id, totalCents);
     await client.query("delete from public.cart_items where cart_id = $1", [cart.id]);
     if (lowFilaments.length) await syncFilamentMirror(client);
     await client.query("COMMIT");
@@ -2128,7 +2170,7 @@ async function handleCheckoutCart(req, res) {
       if (replay.length) {
         return sendJson(req, res, {
           orders: replay.map(publicOrder), total_cents: replay.reduce((s, o) => s + o.total_cents, 0),
-          debt_cents: await debtForUser(user.id), idempotent_replay: true,
+          credits_cents: await creditsForUser(user.id), idempotent_replay: true,
         }, 200);
       }
     }
@@ -2144,8 +2186,47 @@ async function handleCheckoutCart(req, res) {
     ...payload,
     orders: createdOrders.map(publicOrder),
     total_cents: createdOrders.reduce((s, o) => s + o.total_cents, 0),
-    debt_cents: await debtForUser(user.id),
+    credits_cents: await creditsForUser(user.id),
   }, 201);
+}
+
+async function handleSetUserCredits(req, res, userId) {
+  const owner = await requireOwner(req, res);
+  if (!owner) return;
+  if (!UUID_RE.test(userId)) return sendJson(req, res, { error: "User not found." }, 404);
+  const body = await readJson(req);
+  let setCents = null;
+  let deltaCents = null;
+  if (body.delta_cents !== undefined || body.deltaCents !== undefined) {
+    deltaCents = Number(body.delta_cents ?? body.deltaCents);
+  } else if (body.amount !== undefined) {
+    deltaCents = Math.round(Number(body.amount) * 100);
+  } else if (body.credits_cents !== undefined || body.creditsCents !== undefined) {
+    setCents = Number(body.credits_cents ?? body.creditsCents);
+  } else if (body.credits !== undefined) {
+    setCents = Math.round(Number(body.credits) * 100);
+  } else {
+    return sendJson(req, res, { error: "Send credits_cents (set balance) or delta_cents (adjust balance)." }, 400);
+  }
+  if ((setCents !== null && !Number.isInteger(setCents)) || (deltaCents !== null && !Number.isInteger(deltaCents))) {
+    return sendJson(req, res, { error: "Credits must be whole cents." }, 400);
+  }
+
+  const client = await pool.connect();
+  try {
+    await client.query("BEGIN");
+    const updated = await setUserCredits(client, userId, { setCents, deltaCents }, {
+      type: "user", id: owner.id,
+    });
+    await client.query("COMMIT");
+    return sendJson(req, res, { user: publicUser(updated) });
+  } catch (e) {
+    await client.query("ROLLBACK").catch(() => {});
+    if (e.statusCode) return sendJson(req, res, { error: e.message }, e.statusCode);
+    throw e;
+  } finally {
+    client.release();
+  }
 }
 
 async function handleLogout(req, res) {
@@ -2307,6 +2388,17 @@ const server = http.createServer(async (req, res) => {
       return req.method === "PATCH"
         ? await handlePatchCartItem(req, res, itemId)
         : await handleDeleteCartItem(req, res, itemId);
+    } catch (e) {
+      console.error(e);
+      return sendJson(req, res, { error: "Something went wrong." }, 500);
+    }
+  }
+
+  const creditsMatch = url.pathname.match(/^\/api\/auth\/users\/([^/]+)\/credits$/);
+  if (req.method === "PATCH" && creditsMatch) {
+    if (!(await requireDb(req, res))) return;
+    try {
+      return await handleSetUserCredits(req, res, decodeURIComponent(creditsMatch[1]));
     } catch (e) {
       console.error(e);
       return sendJson(req, res, { error: "Something went wrong." }, 500);

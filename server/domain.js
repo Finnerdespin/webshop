@@ -370,6 +370,20 @@ export async function transitionOrder(client, order, target = {}, actor = {}) {
     throw domainError(`Can't move an order from “${currentF}” to “${nextF}”.`);
   }
 
+  // Credits refund: cancelling or reopening (paid -> unpaid) a
+  // credits-paid order returns its credits to the buyer.
+  let creditsRefunded = 0;
+  const paidWithCredits = Number(order.credits_paid_cents || 0);
+  if (paidWithCredits > 0
+    && ((nextF === "cancelled" && currentF !== "cancelled")
+      || (currentP === "paid" && nextP !== "paid"))) {
+    creditsRefunded = paidWithCredits;
+    await client.query(
+      "update public.users set credits_cents = credits_cents + $1 where id = $2",
+      [creditsRefunded, order.user_id],
+    );
+  }
+
   let refunded = false;
   const lowFilaments = [];
   if (nextF === "cancelled" && currentF !== "cancelled") {
@@ -418,9 +432,11 @@ export async function transitionOrder(client, order, target = {}, actor = {}) {
     `update public.orders
      set fulfilment_status = $1, payment_status = $2, status = $3,
          printing_started_at = $4, ready_at = $5, collected_at = $6,
-         paid_at = $7, cancelled_at = $8, waived_at = $9
+         paid_at = $7, cancelled_at = $8, waived_at = $9,
+         credits_paid_cents = $11
      where id = $10 returning *`,
-    [nextF, nextP, legacy, printingStartedAt, readyAt, collectedAt, paidAt, cancelledAt, waivedAt, order.id],
+    [nextF, nextP, legacy, printingStartedAt, readyAt, collectedAt, paidAt, cancelledAt, waivedAt, order.id,
+     creditsRefunded ? 0 : paidWithCredits],
   );
   const updated = rows[0];
   const becameReady = nextF === "ready" && currentF !== "ready";
@@ -432,9 +448,47 @@ export async function transitionOrder(client, order, target = {}, actor = {}) {
     entityId: order.id,
     before: orderStateSnapshot(order),
     after: orderStateSnapshot(updated),
-    metadata: { becameReady, refunded, target },
+    metadata: { becameReady, refunded, creditsRefunded, target },
   });
-  return { order: updated, becameReady, refunded, lowFilaments };
+  return { order: updated, becameReady, refunded, creditsRefunded, lowFilaments };
+}
+
+/* ---------------- credits ---------------- */
+
+/** Set or adjust a user's credits balance. Caller owns BEGIN/COMMIT. */
+export async function setUserCredits(client, userId, { setCents = null, deltaCents = null } = {}, actor = {}) {
+  const { rows } = await client.query(
+    "select id, email, credits_cents from public.users where id = $1 for update",
+    [userId],
+  );
+  const user = rows[0];
+  if (!user) throw domainError("User not found.", 404);
+  const before = Number(user.credits_cents || 0);
+  let next;
+  if (setCents !== null && setCents !== undefined) {
+    next = Math.round(Number(setCents));
+    if (!Number.isInteger(next) || next < 0) throw domainError("Credits must be 0 or more.");
+  } else {
+    const delta = Math.round(Number(deltaCents || 0));
+    if (!Number.isFinite(delta)) throw domainError("Credit amount must be a number.");
+    next = before + delta;
+    if (next < 0) throw domainError("Credits cannot go below 0.");
+  }
+  const { rows: updated } = await client.query(
+    "update public.users set credits_cents = $1 where id = $2 returning *",
+    [next, userId],
+  );
+  await insertAudit(client, {
+    actorType: actor.type || actor.actorType || "system",
+    actorId: actor.id ?? null,
+    action: "user.credits_changed",
+    entityType: "user",
+    entityId: userId,
+    before: { credits_cents: before },
+    after: { credits_cents: next },
+    metadata: { delta_cents: next - before },
+  });
+  return updated[0];
 }
 
 /* ---------------- print queue ---------------- */

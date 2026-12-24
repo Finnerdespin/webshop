@@ -626,14 +626,14 @@ form label:first-of-type { margin-top: 0; }
 }
 .role-badge.is-owner { background: var(--accent); border-color: var(--accent); color: var(--accent-ink); }
 
-.debt-card {
+.credits-card {
   padding: 1.2rem 1.3rem;
   border: 1px solid var(--line);
   border-radius: var(--radius-sm);
   background: linear-gradient(135deg, #212429 0%, #16181c 100%);
 }
-.debt-card .eyebrow { margin-bottom: 0.35rem; }
-.debt-amount {
+.credits-card .eyebrow { margin-bottom: 0.35rem; }
+.credits-amount {
   margin: 0 0 0.35rem;
   font-size: 2.1rem;
   font-weight: 700;
@@ -641,8 +641,8 @@ form label:first-of-type { margin-top: 0; }
   font-variant-numeric: tabular-nums;
   color: var(--ink);
 }
-.debt-amount:not(:first-child) { color: var(--warn); }
-.debt-card p:last-child { margin: 0; }
+.credits-amount:not(:first-child) { color: var(--warn); }
+.credits-card p:last-child { margin: 0; }
 
 .user-row, .order-row {
   display: flex;
@@ -1014,3 +1014,5 @@ form label:first-of-type { margin-top: 0; }
   .cart-foot { flex-direction: column; align-items: stretch; }
   .cart-actions { justify-content: space-between; }
 }
+
+.credits-input { width: 92px !important; flex: none; padding: 0.38rem 0.55rem; font-size: 0.85rem; }
