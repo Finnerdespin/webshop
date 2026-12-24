@@ -55,6 +55,10 @@ let resetToken = "";
 let shopFilamentEntries = [];
 let creditsBalance = 0;
 
+const slugify = (name) => String(name || "").toLowerCase().normalize("NFKD")
+  .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+const productUrl = (product) => `/product/${slugify(product.name)}`;
+
 function getToken() {
   return localStorage.getItem(TOKEN_KEY) || "";
 }
@@ -347,7 +351,7 @@ function renderProducts(products) {
     if (p.has_file) {
       const preview = document.createElement("a");
       preview.className = "preview-link";
-      preview.href = `preview.html?product=${encodeURIComponent(p.id)}`;
+      preview.href = productUrl(p);
       preview.textContent = "View in 3D";
       body.append(preview);
     }
@@ -375,7 +379,7 @@ function renderProducts(products) {
     els.productGrid.append(card);
 
     if (thumbImg) {
-      scheduleThumb(p, card, thumbImg, thumbPlaceholderEl);
+      observeThumb(card, () => scheduleThumb(p, card, thumbImg, thumbPlaceholderEl));
       let thumbTimer = null;
       card.addEventListener("change", () => {
         clearTimeout(thumbTimer);
@@ -543,6 +547,23 @@ async function renderThumb(product, card, img, placeholderEl) {
   img.src = renderer.domElement.toDataURL("image/png");
   img.hidden = false;
   if (placeholderEl) placeholderEl.hidden = true;
+}
+
+let thumbObserver = null;
+function observeThumb(card, run) {
+  if (!("IntersectionObserver" in window)) { run(); return; }
+  if (!thumbObserver) {
+    thumbObserver = new IntersectionObserver((entries) => {
+      for (const e of entries) {
+        if (e.isIntersecting) {
+          thumbObserver.unobserve(e.target);
+          e.target._thumbRun?.();
+        }
+      }
+    }, { rootMargin: "600px 0px" });
+  }
+  card._thumbRun = run;
+  thumbObserver.observe(card);
 }
 
 function scheduleThumb(product, card, img, placeholderEl) {
@@ -1599,7 +1620,7 @@ async function initHero(products) {
     heroGrams.textContent = `${featured.grams} g`;
     heroGramsLabel.textContent = "filament per print";
   }
-  heroPreviewLink.href = `preview.html?product=${encodeURIComponent(featured.id)}`;
+  heroPreviewLink.href = productUrl(featured);
   heroPreviewLink.hidden = false;
   try {
     await ensureThumbGl(); // loads threeLib and model3dLib once for thumbnails + hero
@@ -1742,11 +1763,21 @@ async function initHero(products) {
     new ResizeObserver(resizeHero).observe(heroStage);
     resizeHero();
 
+    // Pause rendering (and the print animation clock) while off-screen.
+    let heroVisible = true;
+    if ("IntersectionObserver" in window) {
+      new IntersectionObserver(
+        ([entry]) => { heroVisible = entry.isIntersecting; },
+        { threshold: 0.02 },
+      ).observe(heroStage);
+    }
+
     const PRINT_SECONDS = 5.5;
     const HOLD_SECONDS = 5;
     let lastFrame = performance.now();
     (function animateHero(now) {
       requestAnimationFrame(animateHero);
+      if (!heroVisible) { lastFrame = now; return; }
       const dt = Math.min((now - lastFrame) / 1000, 0.1);
       lastFrame = now;
       if (heroPrint.phase === "printing") {
@@ -1805,6 +1836,11 @@ loadShopFilamentEntries()
     }
   });
 (function init() {
+  if (window.location.pathname === "/shop") {
+    requestAnimationFrame(() => {
+      document.getElementById("shop")?.scrollIntoView({ block: "start" });
+    });
+  }
   const params = new URLSearchParams(window.location.search);
   const hashMatch = window.location.hash.match(/#reset=([A-Za-z0-9\-_]+)/);
 

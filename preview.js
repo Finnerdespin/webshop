@@ -277,8 +277,15 @@ function setModel(object) {
   frameCamera();
 }
 
+const slugify = (name) => String(name || "").toLowerCase().normalize("NFKD")
+  .replace(/[\u0300-\u036f]/g, "").replace(/[^a-z0-9]+/g, "-").replace(/^-+|-+$/g, "");
+
 async function init() {
-  const productId = new URLSearchParams(window.location.search).get("product");
+  const pathMatch = window.location.pathname.match(/^\/product\/([^/]+)\/?$/);
+  const productRef = pathMatch
+    ? decodeURIComponent(pathMatch[1])
+    : new URLSearchParams(window.location.search).get("product");
+  const productId = productRef;
   if (!productId) {
     showError("No item selected — open a preview from the shop.");
     els.meta.textContent = "";
@@ -287,7 +294,9 @@ async function init() {
   try {
     const listRes = await fetch(`${API_BASE}/api/products`);
     const list = await listRes.json().catch(() => ({}));
-    const product = (list.products || []).find((p) => p.id === productId);
+    const product = (list.products || []).find(
+      (p) => p.id === productId || slugify(p.name) === String(productId).toLowerCase(),
+    );
     if (!product) throw new Error("That item doesn't exist (anymore).");
     els.title.textContent = product.name;
     els.meta.textContent = product.has_file
@@ -308,7 +317,7 @@ async function init() {
       els.meta.textContent += " · two parts";
     }
 
-    const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(productId)}/file`);
+    const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(product.id)}/file`);
     if (!res.ok) {
       const data = await res.json().catch(() => ({}));
       throw new Error(data.error || "Couldn't load the model file.");

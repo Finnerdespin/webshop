@@ -16,6 +16,7 @@ import http from "node:http";
 import fs from "node:fs";
 import path from "node:path";
 import crypto from "node:crypto";
+import zlib from "node:zlib";
 import { fileURLToPath } from "node:url";
 import pg from "pg";
 import { FILAMENT_LINES } from "../filaments.js";
@@ -1379,6 +1380,8 @@ async function handleSetOrderStatus(req, res, orderId) {
   return sendJson(req, res, { order: publicOrder(updated) });
 }
 
+const gzipCache = new Map();
+
 async function handleGetProductFile(req, res, productId) {
   // Public on purpose: previews + card thumbnails work without login.
   // (Ordering still requires an account; model files act like product photos.)
@@ -1408,8 +1411,28 @@ async function handleGetProductFile(req, res, productId) {
     res.writeHead(304, headers);
     return res.end();
   }
+  const wantsGzip = /(?:^|,)\s*gzip\b/.test(String(req.headers["accept-encoding"] || ""));
+  if (req.method === "HEAD") {
+    res.writeHead(200, headers);
+    return res.end();
+  }
+  if (wantsGzip) {
+    let gz = gzipCache.get(productId);
+    if (!gz || gz.hash !== hash) {
+      gz = { hash, body: zlib.gzipSync(file.file_data, { level: 6 }) };
+      gzipCache.set(productId, gz);
+    }
+    res.writeHead(200, {
+      ...headers,
+      "Content-Type": type,
+      "Content-Length": gz.body.length,
+      "Content-Encoding": "gzip",
+      Vary: "Accept-Encoding",
+    });
+    return res.end(gz.body);
+  }
   res.writeHead(200, headers);
-  return res.end(req.method === "HEAD" ? undefined : file.file_data);
+  return res.end(file.file_data);
 }
 
 /* ---------------- shop-wide filaments (owner sets, applies to every product preview) ---------------- */
@@ -2342,6 +2365,9 @@ const STATIC_FILES = new Map([
   ["/preview.html", ["preview.html", "text/html; charset=utf-8"]],
   ["/cart.html", ["cart.html", "text/html; charset=utf-8"]],
   ["/account.html", ["account.html", "text/html; charset=utf-8"]],
+  ["/shop", ["index.html", "text/html; charset=utf-8"]],
+  ["/cart", ["cart.html", "text/html; charset=utf-8"]],
+  ["/account", ["account.html", "text/html; charset=utf-8"]],
   ["/preview.js", ["preview.js", "text/javascript; charset=utf-8"]],
   ["/filaments.js", ["filaments.js", "text/javascript; charset=utf-8"]],
   ["/model3d.js", ["model3d.js", "text/javascript; charset=utf-8"]],
@@ -2502,6 +2528,9 @@ const server = http.createServer(async (req, res) => {
     }
   }
 
+  if (routeMethod === "GET" && /^\/product\/[^/]+\/?$/.test(url.pathname)) {
+    if (serveStatic(req, res, "/preview.html")) return;
+  }
   if (routeMethod === "GET" && serveStatic(req, res, url.pathname)) return;
 
   res.writeHead(404, { "Content-Type": "text/plain" });
