@@ -902,11 +902,40 @@ bind(els.clearCartBtn, "click", async () => {
 
 const statusLabel = (s) => s[0].toUpperCase() + s.slice(1);
 
-function statusBadge(status) {
+function statusBadge(status, kind = "") {
   const badge = document.createElement("span");
-  badge.className = `status-badge status-${status}`;
+  badge.className = `status-badge status-${status}` + (kind ? ` status-${kind}` : "");
   badge.textContent = statusLabel(status);
   return badge;
+}
+
+const fulfilmentOf = (order) => order.fulfilment_status
+  || (order.status === "cancelled" ? "cancelled" : "queued");
+const paymentOf = (order) => order.payment_status
+  || (order.status === "paid" ? "paid" : order.status === "cancelled" ? "waived" : "unpaid");
+
+function fulfillmentBadge(order) {
+  return statusBadge(fulfilmentOf(order), "fulfilment");
+}
+
+function paymentBadge(order) {
+  return statusBadge(paymentOf(order), "payment");
+}
+
+function orderStatusSelect(order, kind, options, current) {
+  const select = document.createElement("select");
+  select.className = "role-select";
+  select.setAttribute("aria-label", `${kind === "fulfilment" ? "Fulfilment" : "Payment"} status for order of ${order.product_name}`);
+  for (const value of options) {
+    const opt = document.createElement("option");
+    opt.value = value;
+    opt.textContent = statusLabel(value);
+    if (current === value) opt.selected = true;
+    select.append(opt);
+  }
+  select.disabled = fulfilmentOf(order) === "cancelled";
+  select.addEventListener("change", () => setOrderField(order, kind, select));
+  return select;
 }
 
 function orderRow(order, { withBuyer = false, statusSelect = false } = {}) {
@@ -923,21 +952,12 @@ function orderRow(order, { withBuyer = false, statusSelect = false } = {}) {
 
   row.append(label);
   if (statusSelect) {
-    const select = document.createElement("select");
-    select.className = "role-select";
-    select.setAttribute("aria-label", `Status for order of ${order.product_name}`);
-    for (const s of ["pending", "paid", "cancelled"]) {
-      const opt = document.createElement("option");
-      opt.value = s;
-      opt.textContent = statusLabel(s);
-      if (order.status === s) opt.selected = true;
-      select.append(opt);
-    }
-    select.disabled = order.status === "cancelled";
-    select.addEventListener("change", () => setOrderStatus(order, select));
-    row.append(select);
+    row.append(
+      orderStatusSelect(order, "fulfilment", ["queued", "printing", "ready", "collected", "cancelled"], fulfilmentOf(order)),
+      orderStatusSelect(order, "payment", ["unpaid", "paid", "waived"], paymentOf(order)),
+    );
   } else {
-    row.append(statusBadge(order.status));
+    row.append(fulfillmentBadge(order), paymentBadge(order));
   }
   return row;
 }
@@ -1013,7 +1033,7 @@ async function loadPrintQueue() {
       label.textContent =
         `${item.quantity}× ${item.product_name}` +
         (item.part ? ` — ${item.part}` : "") +
-        ` · ${item.buyer_email} (${item.status})`;
+        ` · ${item.buyer_email} (${item.fulfilment_status || item.status})`;
       const grams = document.createElement("span");
       grams.className = "grams";
       grams.textContent = `${item.grams} g`;
@@ -1024,13 +1044,15 @@ async function loadPrintQueue() {
   }
 }
 
-async function setOrderStatus(order, select) {
-  const status = select.value;
+async function setOrderField(order, kind, select) {
+  const body = kind === "fulfilment"
+    ? { fulfilment_status: select.value }
+    : { payment_status: select.value };
   select.disabled = true;
   setMsg(els.ownerOrdersMsg, "Saving…");
   try {
-    await ordersFetch("PATCH", `/api/orders/${encodeURIComponent(order.id)}`, { status });
-    setMsg(els.ownerOrdersMsg, `Order for ${order.product_name} is now ${status}.`, "ok");
+    await ordersFetch("PATCH", `/api/orders/${encodeURIComponent(order.id)}`, body);
+    setMsg(els.ownerOrdersMsg, `Order for ${order.product_name} updated.`, "ok");
     await loadOwnerOrders().catch(() => {});
     await loadPrintQueue().catch(() => {});
     await loadMyOrders().catch(() => {});
@@ -1038,7 +1060,7 @@ async function setOrderStatus(order, select) {
   } catch (err) {
     setMsg(els.ownerOrdersMsg, err.message, "error");
     select.disabled = false;
-    select.value = order.status;
+    select.value = kind === "fulfilment" ? fulfilmentOf(order) : paymentOf(order);
   }
 }
 

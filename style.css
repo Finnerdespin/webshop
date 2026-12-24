@@ -1017,3 +1017,8 @@ form label:first-of-type { margin-top: 0; }
 
 .credits-input { width: 92px !important; flex: none; padding: 0.38rem 0.55rem; font-size: 0.85rem; }
 .filament-state-select { width: auto; flex: none; padding: 0.42rem 0.55rem; font-size: 0.85rem; }
+.status-unpaid { border-color: rgba(243, 183, 76, 0.35); color: var(--warn); background: rgba(243, 183, 76, 0.10); }
+.status-waived { text-decoration: line-through; }
+.status-fulfilment.status-printing { border-color: rgba(243, 183, 76, 0.35); color: var(--warn); background: rgba(243, 183, 76, 0.10); }
+.status-fulfilment.status-ready { border-color: rgba(95, 214, 138, 0.35); color: var(--ok); background: rgba(95, 214, 138, 0.10); }
+.status-fulfilment.status-collected { border-color: rgba(95, 214, 138, 0.35); color: var(--ok); background: rgba(95, 214, 138, 0.10); }

@@ -455,7 +455,7 @@ async function handlePrintQueue(interaction, pool) {
     .setColor(0x17191c);
   for (const g of groups) {
     const lines = g.items.slice(0, 8).map((i) =>
-      `• ${i.quantity}× ${i.product_name}${i.part ? ` (${i.part})` : ""} — ${i.grams} g · ${i.buyer_email} (${i.status})`);
+      `• ${i.quantity}× ${i.product_name}${i.part ? ` (${i.part})` : ""} — ${i.grams} g · ${i.buyer_email} (${fulfilmentOf(i)}/${paymentOf(i)})`);
     if (g.items.length > 8) lines.push(`• …and ${g.items.length - 8} more`);
     embed.addFields({
       name: `${g.line_name ? `${g.line_name} ` : ""}${g.color_name} — ${g.total_grams} g`,
@@ -557,7 +557,7 @@ async function handleUser(interaction, pool) {
     const { user, orders, credits_cents } = await getUserDetail(pool, email);
     const recent = orders.length
       ? orders.map((o) =>
-          `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} · ${o.status} · ${new Date(o.created_at).toLocaleDateString("en-GB")}`).join("\n")
+          `• ${o.product_name} ×${o.quantity} — ${fmtEUR(o.total_cents)} · ${fulfilmentOf(o)}/${paymentOf(o)} · ${new Date(o.created_at).toLocaleDateString("en-GB")}`).join("\n")
       : "No orders yet.";
     return [
       `**${user.display_name || user.email}**`,
@@ -598,7 +598,7 @@ async function handleOrderDetail(interaction, pool) {
     const lines = [
       `**${o.product_name}** ×${o.quantity} — ${fmtEUR(o.total_cents)}`,
       `Buyer: ${o.buyer_name ? `${o.buyer_name} · ` : ""}${o.buyer_email}`,
-      `Status: **${o.status}** · Ordered: ${new Date(o.created_at).toLocaleString("en-GB")}`,
+      `Payment: **${paymentOf(o)}** · Fulfilment: **${fulfilmentOf(o)}** · Ordered: ${new Date(o.created_at).toLocaleString("en-GB")}`,
       o.part1_name
         ? `Part 1: ${o.part1_name} ${o.part1_hex || ""} (${o.part1_grams} g)`
         : `Colour: ${o.color_name} ${o.color_hex || ""}`,
@@ -675,14 +675,14 @@ async function handleOrders(interaction, pool) {
   const embed = new EmbedBuilder().setTitle("Recent orders").setColor(0x17191c);
   embed.setDescription(
     rows.slice(0, 10).map((o) =>
-      `• **${o.product_name}** ×${o.quantity} — ${fmtEUR(o.total_cents)} · ${o.status} · ${o.buyer_email}`).join("\n"),
+      `• **${o.product_name}** ×${o.quantity} — ${fmtEUR(o.total_cents)} · ${fulfilmentOf(o)}/${paymentOf(o)} · ${o.buyer_email}`).join("\n"),
   );
   const menu = new StringSelectMenuBuilder()
     .setCustomId("order-pick")
     .setPlaceholder("Pick an order to change its status…")
     .addOptions(rows.slice(0, 25).map((o) => ({
       label: `${o.product_name} ×${o.quantity}`.slice(0, 100),
-      description: `${o.buyer_email} · ${o.status}`.slice(0, 100),
+      description: `${o.buyer_email} · ${fulfilmentOf(o)}/${paymentOf(o)}`.slice(0, 100),
       value: o.id,
     })));
   const row = new ActionRowBuilder().addComponents(menu);
@@ -699,7 +699,7 @@ async function handleOrderPick(interaction, pool) {
   if (!order) return interaction.reply({ content: "Order not found.", ephemeral: true });
   const menu = new StringSelectMenuBuilder()
     .setCustomId(`order-status:${orderId}`)
-    .setPlaceholder(`Status: ${order.status}`)
+    .setPlaceholder(`${fulfilmentOf(order)}/${paymentOf(order)}`)
     .addOptions(ORDER_STATUSES.map((s) => ({
       label: s[0].toUpperCase() + s.slice(1),
       value: s,
@@ -707,7 +707,7 @@ async function handleOrderPick(interaction, pool) {
     })));
   const content =
     `**${order.product_name}** ×${order.quantity} — ${fmtEUR(order.total_cents)}\n` +
-    `Buyer: ${order.buyer_email}\nStatus: **${order.status}**`;
+    `Buyer: ${order.buyer_email}\nPayment: **${paymentOf(order)}** · Fulfilment: **${fulfilmentOf(order)}**`;
   return interaction.reply({
     content,
     components: [new ActionRowBuilder().addComponents(menu)],
@@ -721,7 +721,7 @@ async function handleOrderStatus(interaction, pool) {
   try {
     const updated = await setOrderStatusDb(pool, orderId, status);
     await interaction.reply({
-      content: `Order ${updated.product_name} is now **${updated.status}** (${fmtEUR(updated.total_cents)}).`,
+      content: `Order ${updated.product_name} is now **${fulfilmentOf(updated)}/${paymentOf(updated)}** (${fmtEUR(updated.total_cents)}).`,
       ephemeral: true,
     });
   } catch (e) {
@@ -755,7 +755,7 @@ async function handleOrderShortcut(interaction, pool, status) {
     const updated = await setOrderStatusDb(pool, orderId, status, {
       type: "discord", id: interaction.user?.id,
     });
-    return `Order **${updated.product_name}** ×${updated.quantity} (${fmtEUR(updated.total_cents)}) is now **${updated.status}**.`;
+    return `Order **${updated.product_name}** ×${updated.quantity} (${fmtEUR(updated.total_cents)}) is now **${fulfilmentOf(updated)}/${paymentOf(updated)}**.`;
   });
 }
 
@@ -897,14 +897,14 @@ async function handleAutocomplete(interaction, pool) {
       choices = rows.map((r) => ({ name: `${r.email}${r.display_name ? ` (${r.display_name})` : ""}`.slice(0, 100), value: r.email }));
     } else if (focused.name === "order") {
       const { rows } = await pool.query(
-        `select o.id, o.product_name, o.status, u.email as buyer_email
+        `select o.id, o.product_name, o.status, o.fulfilment_status, o.payment_status, u.email as buyer_email
          from public.orders o join public.users u on u.id = o.user_id
          where o.product_name ilike $1 or u.email ilike $1
          order by o.created_at desc limit 25`,
         [`%${value}%`],
       );
       choices = rows.map((r) => ({
-        name: `${r.product_name} · ${r.buyer_email} · ${r.status}`.slice(0, 100),
+        name: `${r.product_name} · ${r.buyer_email} · ${fulfilmentOf(r)}/${paymentOf(r)}`.slice(0, 100),
         value: r.id,
       }));
     } else if (focused.name === "product") {
