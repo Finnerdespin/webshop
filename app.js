@@ -187,9 +187,14 @@ async function loadUsers() {
     creditsBtn.type = "button";
     creditsBtn.className = "ghost-btn";
     creditsBtn.textContent = "Add credits";
-    creditsBtn.addEventListener("click", () => addUserCredits(u, creditsInput, creditsBtn));
+    creditsBtn.addEventListener("click", () => addUserCredits(u, creditsInput, creditsBtn, 1));
+    const removeCreditsBtn = document.createElement("button");
+    removeCreditsBtn.type = "button";
+    removeCreditsBtn.className = "ghost-btn";
+    removeCreditsBtn.textContent = "Remove credits";
+    removeCreditsBtn.addEventListener("click", () => addUserCredits(u, creditsInput, removeCreditsBtn, -1));
 
-    row.append(label, creditsInput, creditsBtn, select);
+    row.append(label, creditsInput, creditsBtn, removeCreditsBtn, select);
     els.usersList.append(row);
   }
 }
@@ -214,18 +219,18 @@ async function setUserRole(user, select) {
   }
 }
 
-async function addUserCredits(user, input, btn) {
+async function addUserCredits(user, input, btn, sign = 1) {
   const amount = Number(input.value);
   if (!Number.isFinite(amount) || amount <= 0) {
     return setMsg(els.usersMsg, "Enter a credit amount in euros (above 0).", "error");
   }
   btn.disabled = true;
-  setMsg(els.usersMsg, "Adding credits…");
+  setMsg(els.usersMsg, sign < 0 ? "Removing credits…" : "Adding credits…");
   try {
     const data = await api(`/users/${encodeURIComponent(user.id)}/credits`, {
       method: "PATCH",
       auth: true,
-      body: { delta_cents: Math.round(amount * 100) },
+      body: { delta_cents: sign * Math.round(amount * 100) },
     });
     setMsg(els.usersMsg, `${data.user.email} now has ${formatPrice(data.user.credits_cents)} in credits.`, "ok");
     input.value = "";

@@ -366,6 +366,10 @@ const commands = [
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true))
     .addNumberOption((o) => o.setName("amount").setDescription("Euros to add").setRequired(true)),
   new SlashCommandBuilder()
+    .setName("removecredits").setDescription("Remove credits from a user (euros)")
+    .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true))
+    .addNumberOption((o) => o.setName("amount").setDescription("Euros to remove").setRequired(true).setMinValue(0)),
+  new SlashCommandBuilder()
     .setName("setcredits").setDescription("Set a user's credits balance (euros)")
     .addStringOption((o) => o.setName("user").setDescription("Account e-mail").setAutocomplete(true).setRequired(true))
     .addNumberOption((o) => o.setName("amount").setDescription("New balance in euros").setRequired(true).setMinValue(0)),
@@ -502,6 +506,17 @@ async function handleGiveCredits(interaction, pool) {
       deltaCents: Math.round(amount * 100),
     }, { type: "discord", id: interaction.user?.id });
     return `**${updated.email}** now has **${fmtEUR(updated.credits_cents)}** in credits.`;
+  });
+}
+
+async function handleRemoveCredits(interaction, pool) {
+  const email = interaction.options.getString("user", true);
+  const amount = interaction.options.getNumber("amount", true);
+  return replyResult(interaction, async () => {
+    const updated = await setUserCreditsDb(pool, email, {
+      deltaCents: -Math.round(amount * 100),
+    }, { type: "discord", id: interaction.user?.id });
+    return `Removed ${fmtEUR(Math.round(amount * 100))} from **${updated.email}** — balance now **${fmtEUR(updated.credits_cents)}**.`;
   });
 }
 
@@ -981,6 +996,7 @@ export async function startDiscordBot(pool) {
           case "credits": return handleCredits(interaction, pool);
           case "debt": return handleDebt(interaction, pool);
           case "givecredits": return handleGiveCredits(interaction, pool);
+          case "removecredits": return handleRemoveCredits(interaction, pool);
           case "setcredits": return handleSetCredits(interaction, pool);
           case "stock": return handleStock(interaction, pool);
           case "products": return handleProducts(interaction, pool);
@@ -1020,7 +1036,7 @@ export async function startDiscordBot(pool) {
                 "`/product <product>` — variants/stock, thumbnail, model file, grams",
                 "`/order <order>` — one order: buyer, parts/colours, grams, status",
                 "`/credits [user]` — everyone with credits, or just that user",
-                "`/givecredits <user> <amount>` · `/setcredits <user> <amount>` — top up / set credits",
+                "`/givecredits <user> <amount>` · `/removecredits <user> <amount>` · `/setcredits <user> <amount>` — top up / remove / set credits",
                 "",
                 "**Owner commands — edit**",
                 "`/setrole <user> <role>` · `/promote <user>` · `/demote <user>`",
