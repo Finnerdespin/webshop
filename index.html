@@ -18,7 +18,7 @@
 </head>
 <body>
 <header class="topbar">
-  <a class="brand" href="index.html" aria-label="Webshop home">
+  <a class="brand" href="/" aria-label="Webshop home">
     <svg viewBox="0 0 32 32" class="brand-mark" aria-hidden="true"><rect x="4" y="10" width="24" height="16" rx="2" fill="currentColor"/><path d="M10 10V8a6 6 0 0 1 12 0v2" stroke="currentColor" stroke-width="2.5" fill="none"/></svg>
     Webshop
   </a>
@@ -36,13 +36,13 @@
     <div class="hero-copy">
       <p class="eyebrow hero-eyebrow"><span class="eyebrow-dot"></span>PRINTED TO ORDER · MADE FOR YOU</p>
       <h1>See your print<br /><span class="hero-highlight">in real colour.</span></h1>
-      <p class="hero-sub">Watch it print layer by layer, spin the finished model, try a filament, and pay with credits at checkout.</p>
+      <p class="hero-sub">Watch it print layer by layer, spin the finished model, then pick your colour on the product page and pay with credits.</p>
       <div class="hero-actions">
         <a class="primary-btn hero-cta" href="#shop">Browse the collection</a>
         <a class="ghost-btn hero-secondary" href="preview.html" id="heroPreviewLink" hidden>Open full 3D viewer <span aria-hidden="true">↗</span></a>
       </div>
       <ul class="hero-facts">
-        <li><strong id="heroFilamentCount">14</strong><span>filament colours</span></li>
+        <li><strong>7 designs</strong><span>and counting</span></li>
         <li><strong id="heroGrams">Made to order</strong><span id="heroGramsLabel">printed when you order</span></li>
         <li><strong>With credits</strong><span>top up via an owner</span></li>
       </ul>
@@ -64,23 +64,6 @@
           <button type="button" class="replay-btn" id="heroReplayBtn" hidden>Replay print ↻</button>
         </div>
       </div>
-      <div class="hero-picker">
-        <div class="hero-picker-head">
-          <div class="hero-active">
-            <span class="now-swatch hero-active-swatch" id="heroActiveSwatch"></span>
-            <div>
-              <p class="hero-active-name" id="heroActiveName">—</p>
-              <p class="hero-active-meta" id="heroActiveHex">—</p>
-            </div>
-          </div>
-          <div class="part-toggle" id="heroPartToggle" hidden role="tablist" aria-label="Choose model part">
-            <button type="button" class="part-toggle-btn active" data-hero-part="0" role="tab" aria-selected="true">Part 1</button>
-            <button type="button" class="part-toggle-btn" data-hero-part="1" role="tab" aria-selected="false">Part 2</button>
-          </div>
-        </div>
-        <div class="hero-swatches" id="heroSwatches" role="group" aria-label="Filament colours"></div>
-        <p class="hero-hint" id="heroHint">Drag to rotate · tap a colour to preview</p>
-      </div>
     </div>
   </div>
 </section>
@@ -98,7 +81,7 @@
     <p class="muted empty-state" id="shopEmpty">Nothing for sale yet.</p>
     <div class="product-grid" id="productGrid"></div>
     <p class="auth-msg toast" id="orderMsg" role="status" aria-live="polite"></p>
-
+  </section>
 </main>
 
 <footer class="footer">

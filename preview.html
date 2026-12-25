@@ -24,7 +24,7 @@
   </a>
   <nav class="topnav" aria-label="Main">
     <a href="/shop">Shop</a>
-    <a href="/cart">Cart</a>
+    <a href="/cart" id="cartNavLink" hidden>Cart (<span id="cartCount">0</span>)</a>
     <a href="/account">Account</a>
     <a class="header-btn" href="/shop">Back to shop</a>
   </nav>
@@ -58,6 +58,17 @@
           <p class="now-name" id="nowName">—</p>
           <p class="muted small" id="nowHex">—</p>
         </div>
+      </div>
+      <div class="product-order" id="productOrder" hidden>
+        <p class="product-price" id="orderPrice">—</p>
+        <p class="muted small" id="orderAvailability"></p>
+        <div class="order-controls">
+          <input id="orderQty" class="order-qty" type="number" min="1" step="1" value="1" aria-label="Quantity" />
+          <button class="primary-btn order-btn" type="button" id="addToCartBtn">Add to cart</button>
+        </div>
+        <p class="muted small" id="orderLoginHint" hidden><a href="/account">Log in</a> to add this to your cart.</p>
+        <p class="auth-msg" id="orderMsg" role="status" aria-live="polite"></p>
+        <p class="muted small" id="orderCartLink" hidden><a href="/cart">View cart →</a></p>
       </div>
       <p class="auth-msg error" id="previewError" role="alert" hidden></p>
     </aside>

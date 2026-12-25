@@ -22,11 +22,22 @@ const els = {
   nowSwatch: $("nowSwatch"), nowName: $("nowName"), nowHex: $("nowHex"),
   error: $("previewError"), resetView: $("resetView"), spinToggle: $("spinToggle"),
   partPickers: $("partPickers"), part1Swatches: $("part1Swatches"), part2Swatches: $("part2Swatches"),
+  productOrder: $("productOrder"), orderPrice: $("orderPrice"), orderAvailability: $("orderAvailability"),
+  orderQty: $("orderQty"), addToCartBtn: $("addToCartBtn"), orderMsg: $("orderMsg"),
+  orderLoginHint: $("orderLoginHint"), orderCartLink: $("orderCartLink"),
+  cartNavLink: $("cartNavLink"), cartCount: $("cartCount"),
 };
 
 const cfg = window.WEBSHOP_CONFIG;
 const API_BASE = (cfg.apiBase || "").replace(/\/$/, "");
 const TOKEN_KEY = "webshop_session_token";
+
+const formatPrice = (cents) =>
+  new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" }).format(cents / 100);
+
+function isPurchasableFilamentEntry(f) {
+  return !!f && f.purchasable !== false && f.state !== "closed_wont_open";
+}
 
 function showError(msg) {
   els.error.textContent = msg;
@@ -43,6 +54,8 @@ const partMaterials = [makeFilamentMaterial(), makeFilamentMaterial()];
 let twoPartMode = false;
 let shopEntriesCache = [];
 let selectedParts = [null, null];
+let currentProduct = null;
+let isLoggedIn = false;
 
 function applyToMaterial(mat, hex, finish) {
   applyFinish(mat, hex, finish || selectedLine.finish);
@@ -53,6 +66,7 @@ function applyFilament() {
   els.nowSwatch.style.background = selected.hex;
   els.nowName.textContent = `${selected.lineName || selectedLine.name} · ${selected.name}`;
   els.nowHex.textContent = selected.lineName || selectedLine.name;
+  updateOrderPanel();
 }
 
 function applyPartFilaments() {
@@ -65,7 +79,154 @@ function applyPartFilaments() {
     els.nowName.textContent = `Part 1: ${a.line_name} ${a.name} · Part 2: ${b.line_name} ${b.name}`;
     els.nowHex.textContent = `${a.line_name} + ${b.line_name}`;
   }
+  updateOrderPanel();
 }
+
+function getToken() {
+  return localStorage.getItem(TOKEN_KEY) || "";
+}
+
+function updateCartCount(cart) {
+  if (els.cartNavLink) els.cartNavLink.hidden = !isLoggedIn;
+  if (els.cartCount) els.cartCount.textContent = String(cart?.item_count ?? 0);
+}
+
+function selectedVariant() {
+  if (!currentProduct || twoPartMode) return null;
+  if (!selected?.name) return null;
+  return (currentProduct.variants || []).find(
+    (v) => String(v.color_name).toLowerCase() === String(selected.name).trim().toLowerCase(),
+  ) || null;
+}
+
+function availableCount() {
+  if (!currentProduct) return 0;
+  if (twoPartMode) {
+    if (!selectedParts[0] || !selectedParts[1]) return 0;
+    const grams = [currentProduct.part1_grams || 0, currentProduct.part2_grams || 0];
+    let min = 99;
+    for (let i = 0; i < 2; i++) {
+      if (grams[i] > 0 && typeof selectedParts[i].stock_grams === "number") {
+        min = Math.min(min, Math.floor(selectedParts[i].stock_grams / grams[i]));
+      }
+    }
+    return min;
+  }
+  const variant = selectedVariant();
+  if (!variant) return 0;
+  const grams = Number(currentProduct.grams || 0);
+  if (grams > 0) {
+    const entry = shopEntriesCache.find(
+      (f) => String(f.name).toLowerCase() === String(selected.name).trim().toLowerCase(),
+    );
+    if (entry && typeof entry.stock_grams === "number") {
+      return Math.floor(entry.stock_grams / grams);
+    }
+  }
+  return variant.stock || 0;
+}
+
+function canOrder() {
+  if (!currentProduct) return false;
+  if (twoPartMode) return shopFilamentsMode && !!selectedParts[0] && !!selectedParts[1];
+  return !!selectedVariant();
+}
+
+function updateOrderPanel() {
+  if (!els.productOrder) return;
+  if (!currentProduct) { els.productOrder.hidden = true; return; }
+  els.productOrder.hidden = false;
+
+  let priceText;
+  if (twoPartMode && selectedParts[0] && selectedParts[1]) {
+    const allBasic = selectedParts.every((f) => f.line_id === "pla-basic");
+    priceText = formatPrice(allBasic ? currentProduct.price_cents : currentProduct.price_other_cents);
+  } else if (currentProduct.two_parts && currentProduct.price_other_cents != null) {
+    priceText = `${formatPrice(currentProduct.price_cents)} – ${formatPrice(currentProduct.price_other_cents)}`;
+  } else {
+    priceText = formatPrice(currentProduct.price_cents);
+  }
+  if (els.orderPrice) els.orderPrice.textContent = priceText;
+
+  const available = availableCount();
+  if (els.orderAvailability) {
+    els.orderAvailability.textContent = !canOrder()
+      ? "Pick a colour to order."
+      : available > 0 ? `${available} available` : "Out of stock";
+  }
+  if (els.orderQty) {
+    els.orderQty.max = String(Math.max(1, available || 1));
+    if (available > 0 && Number(els.orderQty.value) > available) {
+      els.orderQty.value = String(available);
+    }
+  }
+  if (els.addToCartBtn) {
+    els.addToCartBtn.disabled = !isLoggedIn || !canOrder() || available <= 0;
+  }
+  if (els.orderLoginHint) els.orderLoginHint.hidden = isLoggedIn;
+}
+
+async function refreshAuthState() {
+  const token = getToken();
+  if (!token) {
+    isLoggedIn = false;
+    updateCartCount(null);
+    updateOrderPanel();
+    return;
+  }
+  try {
+    const res = await fetch(`${API_BASE}/api/cart`, {
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) throw new Error("not logged in");
+    const data = await res.json().catch(() => ({}));
+    isLoggedIn = true;
+    updateCartCount(data.cart);
+  } catch {
+    localStorage.removeItem(TOKEN_KEY);
+    isLoggedIn = false;
+    updateCartCount(null);
+  }
+  updateOrderPanel();
+}
+
+async function addCurrentToCart() {
+  if (!currentProduct || !canOrder()) return;
+  const quantity = Math.max(1, Number(els.orderQty?.value || 1));
+  const body = twoPartMode
+    ? {
+        productId: currentProduct.id,
+        quantity,
+        parts: selectedParts.map((f) => ({ lineId: f.line_id, colorName: f.name })),
+      }
+    : { productId: currentProduct.id, variantId: selectedVariant().id, quantity };
+
+  if (els.addToCartBtn) els.addToCartBtn.disabled = true;
+  if (els.orderMsg) { els.orderMsg.textContent = "Adding to cart…"; els.orderMsg.className = "auth-msg"; }
+  try {
+    const res = await fetch(`${API_BASE}/api/cart/items`, {
+      method: "POST",
+      headers: { "Content-Type": "application/json", Authorization: `Bearer ${getToken()}` },
+      body: JSON.stringify(body),
+    });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) throw new Error(data.error || "Couldn't add to cart.");
+    if (els.orderMsg) {
+      els.orderMsg.textContent = "Added to your cart.";
+      els.orderMsg.className = "auth-msg ok";
+    }
+    if (els.orderCartLink) els.orderCartLink.hidden = false;
+    updateCartCount(data.cart);
+  } catch (err) {
+    if (els.orderMsg) {
+      els.orderMsg.textContent = err.message;
+      els.orderMsg.className = "auth-msg error";
+    }
+  } finally {
+    updateOrderPanel();
+  }
+}
+els.addToCartBtn?.addEventListener("click", addCurrentToCart);
 
 function renderPartSwatches() {
   [els.part1Swatches, els.part2Swatches].forEach((container, partIdx) => {
@@ -164,8 +325,9 @@ async function setupPicker() {
   try {
     const res = await fetch(`${API_BASE}/api/shop-filaments`);
     const data = await res.json().catch(() => ({}));
-    const entries = data.filaments || [];
-    if (entries.length) {
+    const allEntries = data.filaments || [];
+    const entries = allEntries.filter(isPurchasableFilamentEntry);
+    if (allEntries.length) {
       shopFilamentsMode = true;
       shopEntriesCache = entries;
       $("lineLabel").hidden = true;
@@ -173,7 +335,11 @@ async function setupPicker() {
       els.lineSelect.hidden = true;
       els.searchInput.hidden = true;
       const first = entries[0];
-      selected = { name: first.name, hex: first.hex, finish: first.finish, lineName: first.line_name };
+      if (first) {
+        selected = { name: first.name, hex: first.hex, finish: first.finish, lineName: first.line_name };
+      } else {
+        selected = { name: "", hex: "#888888", finish: selectedLine.finish, lineName: "" };
+      }
       renderShopSwatches(entries);
       applyFilament();
       return entries;
@@ -298,12 +464,12 @@ async function init() {
       (p) => p.id === productId || slugify(p.name) === String(productId).toLowerCase(),
     );
     if (!product) throw new Error("That item doesn't exist (anymore).");
+    currentProduct = product;
+    document.title = `Webshop — ${product.name}`;
     els.title.textContent = product.name;
     els.meta.textContent = product.has_file
       ? `${new Intl.NumberFormat("nl-BE", { style: "currency", currency: "EUR" }).format(product.price_cents / 100)}${product.grams ? ` · ${product.grams} g` : ""}`
       : "This item can't be previewed in 3D (yet).";
-    if (!product.has_file) return;
-
     if (product.two_parts && shopEntriesCache.length) {
       twoPartMode = true;
       els.swatches.hidden = true;
@@ -316,6 +482,10 @@ async function init() {
     } else if (product.two_parts) {
       els.meta.textContent += " · two parts";
     }
+
+    updateOrderPanel();
+    refreshAuthState();
+    if (!product.has_file) return;
 
     const res = await fetch(`${API_BASE}/api/products/${encodeURIComponent(product.id)}/file`);
     if (!res.ok) {

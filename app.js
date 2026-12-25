@@ -279,15 +279,26 @@ async function fetchProducts() {
 function renderProducts(products) {
   if (!els.productGrid) return;
   els.productGrid.replaceChildren();
-  els.shopEmpty.hidden = products.length > 0;
+  if (els.shopEmpty) els.shopEmpty.hidden = products.length > 0;
   for (const p of products) {
     const card = document.createElement("article");
-    card.className = "product-card";
+    card.className = "product-card product-card-linkable";
+    card.setAttribute("role", "link");
+    card.setAttribute("tabindex", "0");
+    card.setAttribute("aria-label", `View ${p.name}`);
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("a, button, select, input")) return;
+      window.location.href = productUrl(p);
+    });
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !e.target.closest("a, button, select, input")) {
+        window.location.href = productUrl(p);
+      }
+    });
 
     let thumbImg = null;
     let thumbPlaceholderEl = null;
     if (p.has_file) {
-      // Live 3D preview thumbnail for everyone (generated below, colours follow the selects).
       thumbImg = document.createElement("img");
       thumbImg.className = "product-thumb thumb-preview";
       thumbImg.alt = p.name;
@@ -317,29 +328,14 @@ function renderProducts(products) {
       ? `${formatPrice(p.price_cents)} – ${formatPrice(p.price_other_cents)}`
       : formatPrice(p.price_cents);
 
-    const swatches = document.createElement("div");
-    swatches.className = "product-swatches";
-    let totalStock = 0;
-    for (const v of p.variants) {
-      const available = availableForVariant(p, v);
-      totalStock += available;
-      const dot = document.createElement("span");
-      dot.className = "product-swatch";
-      dot.style.background = v.color_hex;
-      dot.title = `${v.color_name} — ${available} in stock`;
-      dot.setAttribute("aria-label", `${v.color_name}, ${available} in stock`);
-      swatches.append(dot);
-    }
-
+    const available = p.two_parts
+      ? shopFilamentEntries.some(isPurchasableFilamentEntry)
+      : p.variants.some((v) => availableForVariant(p, v) > 0);
     const stock = document.createElement("p");
-    stock.className = "product-stock" + (totalStock === 0 ? " out" : "");
-    stock.textContent = totalStock === 0 ? "Out of stock" : `In stock (${totalStock})`;
+    stock.className = "product-stock" + (available ? "" : " out");
+    stock.textContent = available ? "Made to order" : "Out of stock";
 
-    if (p.two_parts) {
-      body.append(name, price);
-    } else {
-      body.append(name, price, swatches, stock);
-    }
+    body.append(name, price, stock);
 
     if (p.grams > 0) {
       const grams = document.createElement("p");
@@ -348,43 +344,17 @@ function renderProducts(products) {
       body.append(grams);
     }
 
-    if (p.has_file) {
-      const preview = document.createElement("a");
-      preview.className = "preview-link";
-      preview.href = productUrl(p);
-      preview.textContent = "View in 3D";
-      body.append(preview);
-    }
-
-    if (currentUser) {
-      if (p.two_parts) {
-        if (shopFilamentEntries.some(isPurchasableFilamentEntry)) body.append(twoPartControls(p));
-        else {
-          const hint = document.createElement("p");
-          hint.className = "product-stock";
-          hint.textContent = "Temporarily unavailable in colour.";
-          body.append(hint);
-        }
-      } else {
-        body.append(orderControls(p));
-      }
-    } else {
-      const hint = document.createElement("p");
-      hint.className = "product-stock";
-      hint.textContent = "Log in to add to your cart.";
-      body.append(hint);
-    }
+    const cta = document.createElement("a");
+    cta.className = "preview-link";
+    cta.href = productUrl(p);
+    cta.textContent = "Choose colour & view in 3D";
+    body.append(cta);
 
     card.append(body);
     els.productGrid.append(card);
 
     if (thumbImg) {
       observeThumb(card, () => scheduleThumb(p, card, thumbImg, thumbPlaceholderEl));
-      let thumbTimer = null;
-      card.addEventListener("change", () => {
-        clearTimeout(thumbTimer);
-        thumbTimer = setTimeout(() => scheduleThumb(p, card, thumbImg, null), 250);
-      });
     }
   }
 }
@@ -473,7 +443,7 @@ function colorsForProduct(product, card) {
     const selects = [...card.querySelectorAll(".two-part-controls select.order-variant")];
     if (selects.length < 2) {
       // Logged out: no selects — preview with the first shop filaments.
-      const entries = shopFilamentEntries.slice(0, 2);
+      const entries = shopFilamentEntries.filter(isPurchasableFilamentEntry).slice(0, 2);
       const fill = entries.length ? entries : [{ hex: "#888888", finish: DEFAULT_FINISH }];
       return [fill[0], fill[1] || fill[0]].map((f) => ({ hex: f.hex, finish: f.finish || DEFAULT_FINISH }));
     }
@@ -594,118 +564,6 @@ async function loadProducts() {
   }
 }
 
-function orderControls(product) {
-  const wrap = document.createElement("div");
-  wrap.className = "order-controls";
-
-  const select = document.createElement("select");
-  select.className = "order-variant";
-  select.setAttribute("aria-label", `Colour for ${product.name}`);
-  for (const v of product.variants) {
-    const available = availableForVariant(product, v);
-    const opt = document.createElement("option");
-    opt.value = v.id;
-    opt.textContent = `${v.color_name} — ${available} in stock`;
-    opt.disabled = available === 0;
-    select.append(opt);
-  }
-  select.disabled = product.variants.length === 0
-    || product.variants.every((v) => availableForVariant(product, v) === 0);
-
-  const qty = document.createElement("input");
-  qty.type = "number";
-  qty.className = "order-qty";
-  qty.min = "1";
-  qty.step = "1";
-  qty.value = "1";
-  qty.setAttribute("aria-label", "Quantity");
-
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "primary-btn order-btn";
-  btn.textContent = "Add to cart";
-  btn.disabled = select.disabled;
-  btn.addEventListener("click", () => addToCart(product, select, qty, btn));
-
-  wrap.append(select, qty, btn);
-  return wrap;
-}
-
-function twoPartControls(product) {
-  const wrap = document.createElement("div");
-  wrap.className = "two-part-controls";
-
-  const selects = [];
-  for (let i = 0; i < 2; i++) {
-    const label = document.createElement("label");
-    label.className = "part-label";
-    label.textContent = `Part ${i + 1} colour`;
-    const select = document.createElement("select");
-    select.className = "order-variant";
-    select.setAttribute("aria-label", `Part ${i + 1} colour for ${product.name}`);
-    shopFilamentEntries.filter(isPurchasableFilamentEntry).forEach((f, idx) => {
-      const opt = document.createElement("option");
-      opt.value = `${f.line_id}|${f.name}`;
-      opt.textContent = `${f.line_name} ${f.name}`;
-      if (idx === i) opt.selected = true;
-      select.append(opt);
-    });
-    label.append(select);
-    wrap.append(label);
-    selects.push(select);
-  }
-
-  const priceInfo = document.createElement("p");
-  priceInfo.className = "product-stock";
-  const updatePrice = () => {
-    const allBasic = selects.every((s) => s.value.startsWith("pla-basic|"));
-    const unit = allBasic ? product.price_cents : product.price_other_cents;
-    priceInfo.textContent = `${formatPrice(unit)}${allBasic ? " (Basic)" : " (Premium filament)"}`;
-  };
-  selects.forEach((s) => s.addEventListener("change", updatePrice));
-  updatePrice();
-
-  const row = document.createElement("div");
-  row.className = "order-controls";
-  const qty = document.createElement("input");
-  qty.type = "number";
-  qty.className = "order-qty";
-  qty.min = "1";
-  qty.step = "1";
-  qty.value = "1";
-  qty.setAttribute("aria-label", "Quantity");
-  const btn = document.createElement("button");
-  btn.type = "button";
-  btn.className = "primary-btn order-btn";
-  btn.textContent = "Add to cart";
-  btn.addEventListener("click", () => addTwoPartToCart(product, selects, qty, btn));
-  row.append(qty, btn);
-  wrap.append(priceInfo, row);
-  return wrap;
-}
-
-async function addTwoPartToCart(product, selects, qtyInput, btn) {
-  const quantity = Number(qtyInput.value);
-  const parts = selects.map((sel) => {
-    const [lineId, ...rest] = sel.value.split("|");
-    return { lineId, colorName: rest.join("|") };
-  });
-  setBusy(btn, true);
-  try {
-    const data = await ordersFetch("POST", "/api/cart/items", { productId: product.id, quantity, parts });
-    setMsg(
-      els.orderMsg,
-      `Added ${quantity} × ${product.name} (${parts[0].colorName} + ${parts[1].colorName}) to your cart.`,
-      "ok",
-    );
-    renderCart(data.cart);
-  } catch (err) {
-    setMsg(els.orderMsg, err.message, "error");
-  } finally {
-    setBusy(btn, false);
-  }
-}
-
 async function loadShopFilamentEntries() {
   try {
     const res = await fetch(`${API_BASE}/api/shop-filaments`);
@@ -729,29 +587,6 @@ async function ordersFetch(method, path, body, extraHeaders = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || "Something went wrong.");
   return data;
-}
-
-async function addToCart(product, select, qtyInput, btn) {
-  const quantity = Number(qtyInput.value);
-  const variant = product.variants.find((v) => v.id === select.value);
-  setBusy(btn, true);
-  try {
-    const data = await ordersFetch("POST", "/api/cart/items", {
-      productId: product.id,
-      variantId: select.value,
-      quantity,
-    });
-    setMsg(
-      els.orderMsg,
-      `Added ${quantity} × ${product.name} (${variant?.color_name || ""}) to your cart.`,
-      "ok",
-    );
-    renderCart(data.cart);
-  } catch (err) {
-    setMsg(els.orderMsg, err.message, "error");
-  } finally {
-    setBusy(btn, false);
-  }
 }
 
 /* ---------------- shopping cart ---------------- */
@@ -1571,6 +1406,11 @@ function heroFinish(index) {
 }
 
 function renderHeroFilaments() {
+  if (heroFilamentCount) {
+    heroFilamentCount.textContent = shopFilamentEntries.length
+      ? String(shopFilamentEntries.length)
+      : "All";
+  }
   if (!heroSwatches) return;
   heroSwatches.replaceChildren();
   for (let i = 0; i < shopFilamentEntries.length; i++) {
@@ -1587,13 +1427,11 @@ function renderHeroFilaments() {
     });
     heroSwatches.append(btn);
   }
-  heroFilamentCount.textContent = shopFilamentEntries.length
-    ? String(shopFilamentEntries.length)
-    : "All";
   updateHeroSelection();
 }
 
 function updateHeroSelection() {
+  if (!heroActiveSwatch) return;
   const twoParts = !!(heroFeature && heroFeature.two_parts);
   const a = heroFinish(heroSelected[0]);
   const b = heroFinish(heroSelected[1]);
@@ -1633,7 +1471,7 @@ async function initHero(products) {
   if (!featured) return;
   heroStarted = true;
   heroFeature = featured;
-  heroPartToggle.hidden = !featured.two_parts;
+  if (heroPartToggle) heroPartToggle.hidden = !featured.two_parts;
   heroFeatureName.textContent = featured.name;
   heroFeaturePrice.textContent = featured.two_parts && featured.price_other_cents != null
     ? `${formatPrice(featured.price_cents)} – ${formatPrice(featured.price_other_cents)}`
@@ -1867,6 +1705,10 @@ loadShopFilamentEntries()
   const hashMatch = window.location.hash.match(/#reset=([A-Za-z0-9\-_]+)/);
 
   if (hashMatch) {
+    if (window.location.pathname !== "/account" && window.location.pathname !== "/account.html") {
+      window.location.replace(`/account#reset=${hashMatch[1]}`);
+      return;
+    }
     resetToken = hashMatch[1];
     renderHeader(null);
     showView("recovery");

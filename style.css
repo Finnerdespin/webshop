@@ -1022,3 +1022,7 @@ form label:first-of-type { margin-top: 0; }
 .status-fulfilment.status-printing { border-color: rgba(243, 183, 76, 0.35); color: var(--warn); background: rgba(243, 183, 76, 0.10); }
 .status-fulfilment.status-ready { border-color: rgba(95, 214, 138, 0.35); color: var(--ok); background: rgba(95, 214, 138, 0.10); }
 .status-fulfilment.status-collected { border-color: rgba(95, 214, 138, 0.35); color: var(--ok); background: rgba(95, 214, 138, 0.10); }
+.product-card-linkable { cursor: pointer; }
+.product-card-linkable:focus-visible { outline: 2px solid var(--ink); outline-offset: 3px; }
+.product-order { margin-top: 1.2rem; padding-top: 1rem; border-top: 1px solid var(--line); }
+.product-order .order-controls { margin-top: 0.6rem; }
