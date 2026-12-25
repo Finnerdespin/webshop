@@ -1743,6 +1743,10 @@ async function loadCartItems(client, cartId) {
 
 async function buildCartPayload(client, userId) {
   const cart = await getOrCreateCart(client, userId);
+  const { rows: urows } = await client.query(
+    "select credits_cents from public.users where id = $1", [userId],
+  );
+  const creditsCents = urows[0]?.credits_cents ?? 0;
   const rows = await loadCartItems(client, cart.id);
   const items = rows.map(publicCartItem);
   return {
@@ -1752,6 +1756,7 @@ async function buildCartPayload(client, userId) {
       item_count: items.reduce((s, i) => s + i.quantity, 0),
       total_cents: items.reduce((s, i) => s + (i.line_total_cents || 0), 0),
       unavailable_count: items.filter((i) => i.unavailable).length,
+      credits_cents: creditsCents,
     },
   };
 }

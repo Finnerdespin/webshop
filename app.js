@@ -610,6 +610,7 @@ function renderCart(cart) {
   els.cartItems.replaceChildren();
   els.cartEmpty.hidden = items.length > 0;
   if (els.cartTotal) els.cartTotal.textContent = formatPrice(cart?.total_cents || 0);
+  if (typeof cart?.credits_cents === "number") creditsBalance = cart.credits_cents;
   const totalCents = cart?.total_cents || 0;
   const enoughCredits = creditsBalance >= totalCents;
   if (els.checkoutBtn) els.checkoutBtn.disabled = !items.length || items.some((i) => i.unavailable) || !enoughCredits;
